@@ -53,12 +53,12 @@ This will install the tool and make the `instarec` command available in your ter
     instarec <mpd_url> my_video.mkv --video-quality <video_id>
     ```
 
--   **Record a user's live, or wait for their next one if they aren't live yet** (needs [credentials](#2-credentials-based-authentication)):
+-   **Record a user's current live** (needs [cookies or credentials](#using-instagram-usernames-requires-authentication)):
     ```bash
-    instarec <username> my_video.mkv --wait
+    instarec <username> my_video.mkv
     ```
 
-    A user whose name is `watch` or `record` is recorded with an explicit command: `instarec record watch my_video.mkv`.
+    A user whose name is `watch` or `record` is recorded with an explicit command: `instarec record watch my_video.mkv`. To record a user's lives as they start, use [`instarec watch`](#watching-for-lives).
 
 ### Manually Getting the MPD URL
 
@@ -118,7 +118,7 @@ This method logs in with your username and password through [aiograpi](https://g
 
 ### Watching for Lives
 
-`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: Instagram is only queried when a push says someone went live.
+`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: when it starts, one request finds the targets that are already live, and after that Instagram is only queried when a push says someone went live.
 
 ```bash
 # record these accounts whenever they go live
@@ -134,8 +134,8 @@ instarec watch --any --no-past
 Requirements:
 
 -   [Credentials-based authentication](#2-credentials-based-authentication): push notifications need a mobile login, so `--cookies` can't be used. Add `totp_seed` if the account has two-factor authentication, or logging in again after the session expires fails.
--   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Instagram only notifies about lives that start while `instarec watch` is connected.
--   Run one `instarec watch` (or `instarec --wait`) per account at a time: two push connections sharing `session.json` disconnect each other.
+-   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Lives that start while `instarec watch` is disconnected (between a drop and the reconnect) are missed.
+-   Run one `instarec watch` per account at a time: two push connections sharing `session.json` disconnect each other.
 
 Each broadcast is recorded once, even if its push arrives twice, and its log lines are prefixed with the username. Usernames are resolved to user IDs once and cached in `user_ids.json` next to `credentials.json`. The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%…}` (when the live started); values are made safe for file names, and `.mkv` is added if the template has no extension.
 
@@ -173,7 +173,6 @@ Options shared by `record` and `watch`:
 | `output_path`            |       | Destination filepath for the final video. Defaults to `.mkv` if no extension is provided.     |
 | `--cookies`              |       | Path to a Netscape-format cookie file for Instagram authentication.                           |
 | `--interactive`          | `-i`  | Interactively select video and audio quality.                                                 |
-| `--wait`                 |       | If the user isn't live, wait for their next live and record it (needs credentials).          |
 
 `watch` only:
 
@@ -240,5 +239,5 @@ async def main():
 ```
 
 -   **`InstagramSession`** logs in with aiograpi and keeps the session (and the device identity) in the given file. A saved session is only checked with one request; a full login happens when it has expired.
--   **`LiveWatcher`** keeps the push connection alive, reconnecting and logging in again as needed. `accept_user(user_id)` filters pushes before the broadcast is looked up (`None` accepts every push), and `on_state` is called with each `WatcherState` change.
+-   **`LiveWatcher`** keeps the push connection alive, reconnecting and logging in again as needed. Once it first connects, it also hands over the lives already in progress (one `feed/reels_tray/` request, not repeated on reconnects), so a broadcast can arrive twice: deduplicate by `broadcast_id`. `accept_user(user_id)` filters broadcasts before they are looked up (`None` accepts every live push, and every followed account already live), and `on_state` is called with each `WatcherState` change.
 -   **`Broadcast`** has the broadcast and user IDs, username, full name, title, start time, MPD URL and the raw `live/{id}/info/` response; record it with `StreamDownloader(broadcast.mpd_url, ...)`.

@@ -67,9 +67,9 @@ patterns, and error handling rather than introducing new conventions:
 instarec/
   __init__.py       Public API: StreamDownloader, RecordOptions, RecordingError classes
   cli.py            Entry point (`instarec` script -> cli:main_entry): `record` / `watch` subcommands (bare form =
-                    record), logging setup, MPD resolution, --wait, Ctrl+C handling
+                    record), logging setup, MPD resolution, Ctrl+C handling
   watch.py          `instarec watch`: Targets (name -> user ID, cached), Recordings (one StreamDownloader task per
-                    broadcast, dedup, --max-concurrent, output templates, --log-dir), watch(), wait_for_live()
+                    broadcast, dedup, --max-concurrent, output templates, --log-dir), watch()
   options.py        RecordOptions dataclass: recording settings, defaults shared with the CLI arguments
   exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
@@ -92,8 +92,10 @@ instarec/
     credentials.py  CONFIG_DIR; CredentialsClient: InstagramClient over an InstagramSession, credentials.json &
                     session.json in the platformdirs config dir
     session.py      Credentials, load_credentials(), InstagramSession: aiograpi login/2FA, session file that keeps
-                    the device identity (clear_auth), private_request() with one re-login on LoginRequired
-    watcher.py      LiveWatcher: FBNS push listener (reconnect/re-login ladder), Broadcast, WatcherState
+                    the device identity (clear_auth), request() / private_request() with one re-login on
+                    LoginRequired
+    watcher.py      LiveWatcher: FBNS push listener (reconnect/re-login ladder, one feed/reels_tray/ check for lives
+                    already in progress on the first connection), Broadcast, WatcherState
     _throttle.py    ConnectionLogThrottler: keeps a flapping push connection from flooding the log
     exceptions.py   InstagramError hierarchy (AuthError, UserNotFoundError, UserNotLiveError)
 tests/
@@ -101,11 +103,11 @@ tests/
   test_cli_args.py  parse_args(): implied `record`, starec's argv, watch options, rejected combinations
   test_lookup.py    Identifier normalization and profile HTML parsing
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
-  test_watcher.py   Broadcast parsing, live push handling, the recovery ladder
+  test_watcher.py   Broadcast parsing, live push handling, the first-connection live check, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
   test_past.py      Past recovery's start at publishFrameTime (fake network calls)
   test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
-                    (cache, file reload), wait_for_live with a fake LiveWatcher
+                    (cache, file reload)
 ```
 
 ## Main flows
@@ -115,17 +117,16 @@ tests/
 1. `parse_args`: if the first argument isn't `record`, `watch`, `-h`, `--help` or `--version`, insert `record`, so the
    bare `instarec <url_or_username> <output_path>` keeps working. Both subparsers share two parent parsers
    (`_common_options`: credentials and logging; `_recording_options`: everything that becomes `RecordOptions`);
-   `--cookies`, `-i` and `--wait` exist only on `record`. Invalid combinations (`--wait` + `--cookies`, `watch` without
-   targets or with targets and `--any`, a bad `--output` template) are `parser.error`s.
+   `--cookies` and `-i` exist only on `record`. Invalid combinations (`watch` without targets or with targets and
+   `--any`, a bad `--output` template, `--max-concurrent` < 1) are `parser.error`s.
 2. Configure logging (`TqdmStreamHandler` so logs don't break progress bars; `TaskNameFilter` defaults `task_name` to
-   `SYSTEM`; `log.FORMAT`; suppresses noisy `aiograpi` / `*_request` loggers unless `-v`). For `record`, default the
-   output extension to `.mkv` if omitted.
+   `SYSTEM`; `log.FORMAT`; suppresses noisy `aiograpi` / `httpx` / `*_request` loggers unless `-v`). For `record`,
+   default the output extension to `.mkv` if omitted.
 3. `asyncio.run(main(args))` (`record`) or `asyncio.run(watch_main(args))` runs the rest in one event loop and exits with
    its status (1 on any error before the recording, or an unexpected one during it):
    - `resolve_mpd_url`: if the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL; otherwise
-     `async with instagram.get_client(...) as client`: `client.user_id_of(identifier)`, then `client.get_mpd(user_id)`.
-     With `--wait`, a `UserNotLiveError` turns into `watch.wait_for_live(client.session, user_id)`: a `LiveWatcher`
-     that accepts only that user and returns its first broadcast. Instagram errors are logged.
+     `async with instagram.get_client(...) as client`: `client.get_mpd(identifier)`. Instagram errors (including
+     `UserNotLiveError`) are logged.
    - With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation
      IDs, which override `--video-quality` / `--audio-quality`.
    - `record`: builds `RecordOptions` from the args (`record_options`), creates the `StreamDownloader`, installs
@@ -157,7 +158,9 @@ otherwise raise `UserNotLiveError`.
 2. `watch.Recordings` gets `RecordOptions` with `progress=False`, the `--output` template, `--max-concurrent` (a
    semaphore) and `--log-dir`.
 3. `watch.watch` runs `LiveWatcher(session, recordings.on_live, accept_user=targets.accepts)` until the first Ctrl+C
-   sets the stop event, plus `Targets.reload_on_change` (mtime check every 10 s) with a targets file.
+   sets the stop event, plus `Targets.reload_on_change` (mtime check every 10 s) with a targets file. Once the push
+   connection is first up, `LiveWatcher` also hands over the targets already live (`_check_live_now`: one
+   `feed/reels_tray/` request, `broadcasts` entries, not repeated on reconnects).
    `Recordings.on_live` ignores broadcast IDs it has seen and starts each new broadcast as its own task (not the
    watcher's, so stopping the watcher doesn't cancel it): set `log.RECORDING` to the username, fill the template
    (`output_path`, file-name-safe values), wait for a slot, add a per-recording `FileHandler` filtered on the

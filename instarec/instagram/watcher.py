@@ -83,8 +83,13 @@ class Broadcast:
 class LiveWatcher:
     """Receives Instagram live notifications over FBNS push and hands each new broadcast to `on_live`.
 
-    `accept_user(user_id)` filters pushes before the broadcast is looked up (None accepts every push the account
-    receives); `on_state` is called on every `WatcherState` change, with the reason in `error`.
+    Once the push connection is first up, the lives already in progress are handed over too (one `feed/reels_tray/`
+    request: every followed account that is live). Reconnects don't repeat it. A broadcast can reach `on_live` twice
+    (from that check and a push), so deduplicate by `broadcast_id`.
+
+    `accept_user(user_id)` filters broadcasts before they are looked up (None accepts every live push the account
+    receives, and every followed account already live); `on_state` is called on every `WatcherState` change, with the
+    reason in `error`.
     """
 
     def __init__(
@@ -105,6 +110,7 @@ class LiveWatcher:
         self._ping_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._throttler = ConnectionLogThrottler()
+        self._checked_live_now = False
 
     async def __aenter__(self):
         self.start()
@@ -204,6 +210,9 @@ class LiveWatcher:
         self._throttler.record_success()
         self._ping_task = asyncio.create_task(self._ping(client))
         self._set_state(WatcherState.LISTENING)
+        if not self._checked_live_now:
+            self._checked_live_now = True
+            self._spawn(self._check_live_now())
         return time.monotonic()
 
     @staticmethod
@@ -291,10 +300,28 @@ class LiveWatcher:
             log.WATCH.warning(f"Could not find the MPD of broadcast {broadcast_id}.")
             return
 
+        await self._emit(info, user_id)
+
+    async def _check_live_now(self) -> None:
+        try:
+            tray = await self.session.request(lambda client: client.get_reels_tray_feed())
+        except Exception as e:
+            log.WATCH.warning(f"Could not check who is live right now: {e}")
+            return
+        broadcasts = [info for info in tray.get("broadcasts") or [] if info.get("dash_abr_playback_url")]
+        log.WATCH.info(f"{len(broadcasts)} followed account(s) live right now.")
+        for info in broadcasts:
+            user_id = str((info.get("broadcast_owner") or {}).get("pk", ""))
+            if self._accept_user and not self._accept_user(user_id):
+                continue
+            log.WATCH.info(f"Already live: broadcast {info.get('id')} from user {user_id}.")
+            self._spawn(self._emit(info, user_id))
+
+    async def _emit(self, info: dict[str, Any], user_id: str) -> None:
         try:
             await self._on_live(Broadcast.from_info(info, user_id))
         except Exception:
-            log.WATCH.exception(f"The live broadcast callback failed for broadcast {broadcast_id}.")
+            log.WATCH.exception(f"The live broadcast callback failed for broadcast {info.get('id')}.")
 
     async def _find_broadcast(self, broadcast_id: str) -> dict[str, Any] | None:
         try:

@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from aiograpi.exceptions import LoginRequired
@@ -13,6 +14,13 @@ INFO = {
     "dimensions": {"height": 679, "width": 382},
     "dash_abr_playback_url": "https://example.com/live.mpd",
 }
+TRAY = {
+    "broadcasts": [
+        INFO,
+        {**INFO, "id": "124", "broadcast_owner": {"pk": 43, "username": "bob"}},
+        {"id": "125", "broadcast_owner": {"pk": 42}, "broadcast_status": "active"},
+    ]
+}
 LIVE_PUSH = {"collapse_key": "live_broadcast", "ig": "broadcast?id=123&reel_id=42"}
 
 
@@ -26,6 +34,13 @@ class FakeSession:
     async def private_request(self, endpoint, **kwargs):
         self.requests.append(endpoint)
         return self.responses.pop(0)
+
+    async def request(self, call):
+        self.requests.append("reels_tray")
+        return self.responses.pop(0)
+
+    async def save(self):
+        pass
 
     async def invalidate(self, client=None):
         self.invalidated += 1
@@ -47,6 +62,36 @@ def test_broadcast_from_info():
     assert (broadcast.published_time, broadcast.width, broadcast.height) == (1795892968, 382, 679)
     assert broadcast.mpd_url == INFO["dash_abr_playback_url"]
     assert broadcast.raw is INFO
+
+
+class FakeClient:
+    fbns = None
+
+    async def fbns_connect(self):
+        self.fbns = SimpleNamespace(connected=True, transport=SimpleNamespace(timeout=None, sock=None))
+
+    def fbns_on(self, event, handler):
+        pass
+
+    async def fbns_disconnect(self):
+        self.fbns = None
+
+
+def test_lives_in_progress_are_checked_on_the_first_connection_only():
+    async def scenario():
+        session = FakeSession(TRAY)
+        live_watcher, received = make_watcher(session, accept_user=lambda user_id: user_id == "42")
+        client = FakeClient()
+        await live_watcher._connect(client)
+        await live_watcher._connect(client)  # a reconnect
+        while live_watcher._tasks:
+            await asyncio.gather(*live_watcher._tasks)
+        await live_watcher.stop()
+        return session, received
+
+    session, received = asyncio.run(scenario())
+    assert session.requests == ["reels_tray"]
+    assert [b.broadcast_id for b in received] == ["123"]
 
 
 def test_non_live_push_is_ignored():

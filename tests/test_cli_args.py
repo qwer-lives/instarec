@@ -9,8 +9,8 @@ def test_bare_form_implies_record():
 
 
 def test_flags_before_the_input_still_imply_record():
-    args = parse_args(["-v", "alice", "out.mkv", "--wait"])
-    assert (args.command, args.verbose, args.wait) == ("record", True, True)
+    args = parse_args(["-v", "alice", "out.mkv", "--no-past"])
+    assert (args.command, args.verbose, args.no_past) == ("record", True, True)
 
 
 def test_explicit_record_reaches_a_user_named_watch():
@@ -49,7 +49,7 @@ def test_watch_args():
         ["watch", "alice", "--cookies", "c.txt"],
         ["watch", "alice", "-o", "{nope}.mkv"],
         ["watch", "alice", "--max-concurrent", "0"],
-        ["alice", "out.mkv", "--wait", "--cookies", "c.txt"],
+        ["alice", "out.mkv", "--wait"],
         ["watch", "alice", "-i"],
     ],
 )

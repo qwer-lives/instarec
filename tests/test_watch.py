@@ -127,22 +127,3 @@ def test_targets_resolve_once_and_reload(monkeypatch, tmp_path):
     assert lookups == ["alice", "bob"]
     assert targets.accepts("43")
     assert not targets.accepts("44")
-
-
-def test_wait_for_live_returns_the_users_broadcast(monkeypatch):
-    class FakeWatcher:
-        def __init__(self, session, on_live, accept_user=None, on_state=None):
-            self.on_live, self.accept_user = on_live, accept_user
-
-        async def __aenter__(self):
-            for b in (broadcast("1", "other"), broadcast("2")):
-                user_id = "7" if b.username == "other" else b.user_id
-                if self.accept_user(user_id):
-                    await self.on_live(b)
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(watch, "LiveWatcher", FakeWatcher)
-    assert asyncio.run(watch.wait_for_live(None, "42")).broadcast_id == "2"

@@ -192,11 +192,6 @@ def get_argument_parser() -> argparse.ArgumentParser:
         "-i", "--interactive", action="store_true", help="Interactively select video and audio quality from a list."
     )
     record_parser.add_argument(
-        "--wait",
-        action="store_true",
-        help="If the user isn't live, wait for their next live (push notification) and record it. Needs credentials.",
-    )
-    record_parser.add_argument(
         "--cookies",
         metavar="COOKIES_FILE",
         help=(
@@ -241,8 +236,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = get_argument_parser()
     args = parser.parse_args(argv)
 
-    if args.command == "record" and args.wait and args.cookies:
-        parser.error("--wait listens for push notifications, which need credentials.json, not --cookies.")
     if args.command == "watch":
         if args.any and (args.targets or args.targets_file):
             parser.error("--any records every live, so it can't be combined with targets or --targets-file.")
@@ -275,7 +268,7 @@ def configure_logging(args: argparse.Namespace):
     logging.basicConfig(level=log_level, format=log.FORMAT, handlers=log_handlers)
 
     if not args.verbose:
-        for name in ("aiograpi", "private_request", "public_request", "graphql_request"):
+        for name in ("aiograpi", "httpx", "private_request", "public_request", "graphql_request"):
             logging.getLogger(name).setLevel(logging.WARNING)
 
 
@@ -346,17 +339,9 @@ async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
         async with instagram.get_client(
             cookie_file=args.cookies, proxy=args.proxy, credentials_file=args.credentials
         ) as client:
-            user_id = await client.user_id_of(identifier)
-            try:
-                return await client.get_mpd(user_id)
-            except instagram.UserNotLiveError:
-                if not args.wait:
-                    log.MAIN.error(f"Not Found error: {identifier} is not currently live.")
-                    return None
-            log.MAIN.info(f"{identifier} is not live. Waiting for their next live (--wait)...")
-            broadcast = await watch.wait_for_live(client.session, user_id)
-            log.MAIN.info(f"{identifier} went live: {broadcast.title or 'no title'}.")
-            return broadcast.mpd_url
+            return await client.get_mpd(identifier)
+    except instagram.UserNotLiveError:
+        log.MAIN.error(f"Not Found error: {identifier} is not currently live.")
     except instagram.UserNotFoundError as e:
         log.MAIN.error(f"Not Found error: {e}")
     except instagram.AuthError as e:

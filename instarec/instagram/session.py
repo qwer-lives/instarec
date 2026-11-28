@@ -1,15 +1,18 @@
 import asyncio
 import contextlib
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from aiograpi import Client
 from aiograpi.exceptions import ChallengeRequired, ClientLoginRequired, LoginRequired, TwoFactorRequired
 
 from .. import log
 from .exceptions import AuthError
+
+T = TypeVar("T")
 
 DEVICE_SETTINGS_KEYS = (
     "uuids",
@@ -91,17 +94,21 @@ class InstagramSession:
                 self.client = await self._login()
             return self.client
 
-    async def private_request(self, endpoint: str, **kwargs: Any) -> dict[str, Any]:
+    async def request(self, call: Callable[[Client], Awaitable[T]]) -> T:
+        """`await call(client)`, logging in again once if the session turns out to be expired."""
         client = await self.get_client()
         try:
-            return await client.private_request(endpoint, **kwargs)
+            return await call(client)
         except Exception as e:
             if not is_login_required(e):
                 raise
             log.API.warning("Session expired or invalid, logging in again...")
             await self.invalidate(client)
             client = await self.get_client()
-            return await client.private_request(endpoint, **kwargs)
+            return await call(client)
+
+    async def private_request(self, endpoint: str, **kwargs: Any) -> dict[str, Any]:
+        return await self.request(lambda client: client.private_request(endpoint, **kwargs))
 
     async def invalidate(self, client: Client | None = None) -> None:
         """Forget the login (keeping the device identity) so the next request logs in again."""

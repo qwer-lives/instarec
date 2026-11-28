@@ -54,18 +54,6 @@ def check_template(template: str) -> None:
         raise ValueError(f"Invalid output template {template!r}: {e!r}") from e
 
 
-async def wait_for_live(session: InstagramSession, user_id: str) -> Broadcast:
-    """Wait for the next live push of one user and return its broadcast."""
-    found: asyncio.Future[Broadcast] = asyncio.get_running_loop().create_future()
-
-    async def on_live(broadcast: Broadcast) -> None:
-        if not found.done():
-            found.set_result(broadcast)
-
-    async with LiveWatcher(session, on_live, accept_user=lambda uid: uid == user_id):
-        return await found
-
-
 class Targets:
     """The user IDs to record, from names on the command line and an optional file (one per line, `#` comments).
 
