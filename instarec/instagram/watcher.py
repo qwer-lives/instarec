@@ -54,27 +54,26 @@ class Broadcast:
     published_time: int | None
     width: int | None
     height: int | None
-    fps: float | None
-    bitrate: float | None
+    """Display size from `dimensions`, not the stream's resolution (the MPD's representations have that)."""
     mpd_url: str
     cover_frame_url: str | None
     raw: dict[str, Any] = field(repr=False)
 
     @classmethod
     def from_info(cls, info: dict[str, Any], user_id: str) -> "Broadcast":
-        """Build from a `live/{broadcast_id}/info/` response."""
+        """Build from a `live/{broadcast_id}/info/` response or a `feed/reels_tray/` `broadcasts` entry."""
         owner = info.get("broadcast_owner") or {}
+        dimensions = info.get("dimensions") or {}
+        published_time = info.get("published_time")
         return cls(
             broadcast_id=str(info.get("id")),
             user_id=str(owner.get("pk") or user_id),
             username=owner.get("username"),
             full_name=owner.get("full_name") or owner.get("username"),
             title=info.get("broadcast_message") or None,
-            published_time=info.get("published_time"),
-            width=info.get("width"),
-            height=info.get("height"),
-            fps=info.get("fps"),
-            bitrate=info.get("bitrate"),
+            published_time=int(published_time) if published_time else None,
+            width=dimensions.get("width"),
+            height=dimensions.get("height"),
             mpd_url=info["dash_abr_playback_url"],
             cover_frame_url=info.get("cover_frame_url"),
             raw=info,

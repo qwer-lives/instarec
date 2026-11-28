@@ -9,6 +9,8 @@ INFO = {
     "id": "123",
     "broadcast_owner": {"pk": 42, "username": "alice", "full_name": "Alice"},
     "broadcast_message": "hi",
+    "published_time": "1795892968",
+    "dimensions": {"height": 679, "width": 382},
     "dash_abr_playback_url": "https://example.com/live.mpd",
 }
 LIVE_PUSH = {"collapse_key": "live_broadcast", "ig": "broadcast?id=123&reel_id=42"}
@@ -42,6 +44,7 @@ def test_broadcast_from_info():
     broadcast = Broadcast.from_info(INFO, "0")
     assert (broadcast.broadcast_id, broadcast.user_id, broadcast.username) == ("123", "42", "alice")
     assert broadcast.title == "hi"
+    assert (broadcast.published_time, broadcast.width, broadcast.height) == (1795892968, 382, 679)
     assert broadcast.mpd_url == INFO["dash_abr_playback_url"]
     assert broadcast.raw is INFO
 

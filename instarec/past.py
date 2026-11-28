@@ -80,6 +80,11 @@ async def download_past_segments(downloader: "StreamDownloader"):
     if publish_frame_time is not None:
         log.PAST.debug(f"MPD has publishFrameTime={publish_frame_time}. Starting from here.")
         current_t = publish_frame_time
+        url = urljoin(downloader.base_url, downloader.stream_info["video"]["media"].replace("$Time$", str(current_t)))
+        if await check_url_exists(downloader, url, current_t, asyncio.Semaphore(1)) is None:
+            # The first segment can start a few ms after publishFrameTime (e.g. 5018 vs 5000): not a missing segment
+            log.PAST.info(f"No segment at publishFrameTime={current_t}. Searching for the first one...")
+            current_t = await search_forwards_for_next_segment(downloader, current_t + 1)
     else:
         log.PAST.info("MPD doesn't have publishFrameTime, starting search.")
         current_t = await search_forwards_for_next_segment(downloader, 0)
