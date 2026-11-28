@@ -106,6 +106,7 @@ tests/
   test_watcher.py   Broadcast parsing, live push handling, the first-connection live check, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
   test_past.py      Past recovery's start at publishFrameTime (fake network calls)
+  test_io.py        on_preview fires once per preview_wanted with init + segment; a failing callback is contained
   test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
                     (cache, file reload)
 ```
@@ -183,7 +184,9 @@ through `call_soon_threadsafe`, so it works from any thread.
 3. `_download_init_segments`: download the video/audio fMP4 initialization segments (`ftyp`+`moov`) into
    `video_past.tmp` / `audio_past.tmp` (always written to `*_past.tmp`, even when `--no-past` is set, so concatenating
    `*_past.tmp` + `*_live.tmp` always starts with the init header). Raises `InitSegmentError` if either fails. The
-   video init is kept in memory for `preview()`, which appends the latest live (else past) video segment.
+   video init is kept in memory for `preview()`, which appends the latest live (else past) video segment. While
+   `preview_wanted` is set, the next video segment written (`io.download_and_append_segment`) clears it and calls the
+   optional `on_preview(preview())` callback once (exceptions logged).
 4. Run concurrently with `asyncio.gather`:
    - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD and queue any new
      segment timestamps `>= initial_t`. Always processes remaining segments in the manifest before stopping (pushing

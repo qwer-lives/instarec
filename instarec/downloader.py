@@ -1,6 +1,7 @@
 import asyncio
 import contextlib
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -40,13 +41,18 @@ class StreamDownloader:
         output_path: str | Path,
         options: RecordOptions | None = None,
         log_context: str | None = None,
+        on_preview: Callable[[bytes], None] | None = None,
     ):
+        """While `preview_wanted` is set, the next video segment written clears it and calls `on_preview(preview())`, in
+        the recording's event loop thread; keep the callback quick (e.g. hand the bytes to another thread)."""
         self.mpd_url = mpd_url
         self.base_url = mpd_url.rsplit("/", 1)[0] + "/"
         self.output_path = Path(output_path)
         self.segments_dir = self.output_path.with_name(self.output_path.stem + "_segments")
         self.options = options or RecordOptions()
         self.log_context = log_context
+        self.on_preview = on_preview
+        self.preview_wanted = False
 
         self.video_past_path = self.segments_dir / "video_past.tmp"
         self.audio_past_path = self.segments_dir / "audio_past.tmp"

@@ -62,6 +62,13 @@ def _append_pair(video_path: Path, video: bytes, audio_path: Path, audio: bytes)
             f.write(data)
 
 
+def _call_on_preview(downloader: "StreamDownloader", log: logging.LoggerAdapter) -> None:
+    try:
+        downloader.on_preview(downloader.preview())
+    except Exception:
+        log.exception("The on_preview callback failed.")
+
+
 async def download_and_append_segment(
     downloader: "StreamDownloader",
     timestamp: int,
@@ -88,6 +95,9 @@ async def download_and_append_segment(
         downloader.bytes_written[track] += len(video_content) + len(audio_content)
         downloader.segment_results[track].append((timestamp, True))
         downloader.latest_video[track] = video_content
+        if downloader.preview_wanted and downloader.on_preview:
+            downloader.preview_wanted = False
+            _call_on_preview(downloader, log)
         return video_content
     log.warning(f"Failed to download one or both segments for t={timestamp}")
     downloader.segment_results[track].append((timestamp, False))
