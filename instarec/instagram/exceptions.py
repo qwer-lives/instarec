@@ -12,7 +12,3 @@ class UserNotFoundError(InstagramError):
 
 class AuthError(InstagramError):
     """Raised when authentication fails (invalid cookies, bad password, etc.)."""
-
-
-class MissingDependencyError(InstagramError):
-    """Raised when a required optional dependency (like instagrapi) is missing."""

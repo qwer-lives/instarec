@@ -52,7 +52,7 @@ def get_argument_parser() -> argparse.ArgumentParser:
         "url_or_username",
         help=(
             "The URL of the .mpd manifest, a raw Instagram username, or a raw Instagram user ID "
-            "(instagrapi is needed for usernames and IDs)."
+            "(usernames and IDs need --cookies or credentials.json)."
         ),
     )
     parser.add_argument(
@@ -70,7 +70,7 @@ def get_argument_parser() -> argparse.ArgumentParser:
         metavar="COOKIES_FILE",
         help=(
             "Path to a Netscape-format cookie file for Instagram authentication. "
-            "Alternative to authentication via instagrapi / credentials.json."
+            "Alternative to logging in with credentials.json."
         ),
     )
     auth_group.add_argument(
@@ -208,8 +208,8 @@ def configure_logging(args: argparse.Namespace):
     )
 
     if not args.verbose:
-        logging.getLogger("instagrapi").setLevel(logging.WARNING)
-        logging.getLogger("private_request").setLevel(logging.WARNING)
+        for name in ("aiograpi", "private_request", "public_request", "graphql_request"):
+            logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def record_options(args: argparse.Namespace) -> RecordOptions:

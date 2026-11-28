@@ -15,7 +15,7 @@ async def poll_live_manifest(downloader: "StreamDownloader"):
     last_new_segment_time: float | None = None
 
     while True:
-        with contextlib.suppress(asyncio.TimeoutError):
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(downloader.stop_event.wait(), downloader.options.poll_interval)
         if downloader.stop_event.is_set():
             log.LIVE_POLL.info("Stop requested. Shutting down live poller.")

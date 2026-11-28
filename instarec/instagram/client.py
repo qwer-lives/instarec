@@ -1,30 +1,10 @@
-import json
-import re
 from abc import ABC, abstractmethod
 from typing import Any
 
-from curl_cffi.requests import AsyncSession as CffiAsyncSession
-from curl_cffi.requests.errors import RequestsError as CffiRequestsError
-
 from .. import log
-from .exceptions import AuthError, InstagramError, UserNotFoundError, UserNotLiveError
+from .exceptions import UserNotFoundError, UserNotLiveError
+from .lookup import BASE_HEADERS, fetch_url, normalize_identifier, resolve_user
 
-TIMEOUT_SECONDS = 10
-
-BASE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    ),
-    "x-ig-app-id": "936619743392459",
-    "x-asbd-id": "198387",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-}
-
-PROFILE_URL = "https://www.instagram.com/{username}/"
-WEB_PROFILE_INFO_URL = "https://i.instagram.com/api/v1/users/web_profile_info/?username={username}"
 LIVE_API_URL = "https://www.instagram.com/api/v1/live/web_info/?target_user_id={user_id}"
 STORY_FEED_API_URL = "https://www.instagram.com/api/v1/feed/user/{user_id}/story/"
 
@@ -53,120 +33,11 @@ class InstagramClient(ABC):
         req_headers = self.get_headers()
         if headers:
             req_headers.update(headers)
-        cookies = self.get_cookies()
-
-        try:
-            async with CffiAsyncSession(impersonate="chrome") as session:
-                resp = await session.get(
-                    url,
-                    headers=req_headers,
-                    cookies=cookies,
-                    proxy=self.proxy,
-                    timeout=TIMEOUT_SECONDS,
-                )
-                return resp.status_code, resp.text, str(resp.url)
-        except (TimeoutError, CffiRequestsError) as e:
-            raise AuthError(f"Network error querying Instagram ({type(e).__name__}): {e}") from e
-
-    def _extract_user_id_from_html(self, html_text: str, target_username: str) -> str | None:
-        for script_match in re.finditer(
-            r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', html_text, re.DOTALL
-        ):
-            script_content = script_match.group(1)
-            if '"xig_user_by_username"' in script_content:
-                try:
-                    data = json.loads(script_content)
-
-                    def find_xig_user(obj):
-                        if isinstance(obj, dict):
-                            if "xig_user_by_username" in obj and isinstance(obj["xig_user_by_username"], dict):
-                                return obj["xig_user_by_username"]
-                            for val in obj.values():
-                                if found := find_xig_user(val):
-                                    return found
-                        elif isinstance(obj, list):
-                            for item in obj:
-                                if found := find_xig_user(item):
-                                    return found
-                        return None
-
-                    user = find_xig_user(data)
-                    if user and (user.get("pk") or user.get("id")):
-                        return str(user.get("pk") or user.get("id"))
-                except Exception:
-                    log.API.debug("Relay JSON script parsing failed.")
-
-        id_match = (
-            re.search(r'"profile_id":"(\d+)"', html_text)
-            or re.search(r"profilePage_(\d+)", html_text)
-            or re.search(r'"user_id":"(\d+)"', html_text)
-            or re.search(r'"owner":\s*\{\s*"id":\s*"(\d+)"', html_text)
-            or re.search(r"/api/v1/feed/user/(\d+)/", html_text)
-        )
-        if id_match:
-            return id_match.group(1)
-
-        return None
-
-    async def _fetch_user_id_from_web_profile_info(self, username: str) -> str | None:
-        url = WEB_PROFILE_INFO_URL.format(username=username)
-        headers = {
-            "x-asbd-id": "198387",
-            "Referer": PROFILE_URL.format(username=username),
-        }
-        try:
-            status_code, text, _ = await self._fetch_url(url, headers=headers)
-            if status_code == 200:
-                data = json.loads(text)
-                user = data.get("data", {}).get("user", {})
-                if user and (user.get("id") or user.get("pk")):
-                    return str(user.get("id") or user.get("pk"))
-        except Exception as e:
-            log.API.debug(f"web_profile_info fetch failed: {e}")
-        return None
+        return await fetch_url(url, req_headers, self.get_cookies(), self.proxy)
 
     async def fetch_user_id(self, username: str) -> str:
-        clean_user = username.strip()
-        if "instagram.com/" in clean_user:
-            clean_user = clean_user.rstrip("/").split("instagram.com/")[-1].split("/")[0]
-        clean_user = clean_user.lstrip("@").strip().lower()
-
-        if clean_user.isdigit():
-            return clean_user
-
-        profile_url = PROFILE_URL.format(username=clean_user)
-        log.API.debug(f"Fetching user profile page via curl_cffi: {profile_url}")
-
-        status_code = None
-        html_text = ""
-        final_url = ""
-        try:
-            status_code, html_text, final_url = await self._fetch_url(profile_url)
-        except Exception as e:
-            log.API.debug(f"Profile HTML network request failed for '{clean_user}': {e}")
-
-        if status_code == 404:
-            raise UserNotFoundError(f"User '{clean_user}' does not exist.")
-        if status_code in (401, 403):
-            raise AuthError(f"Authentication failed (Status {status_code}). Your session or cookies may be expired.")
-        if status_code == 429:
-            raise InstagramError(f"Too many requests (429) for {profile_url}")
-
-        if html_text and (user_id := self._extract_user_id_from_html(html_text, clean_user)):
-            log.API.debug(f"Resolved user ID '{user_id}' for '{clean_user}' from profile HTML")
-            return user_id
-
-        log.API.debug(f"Attempting web_profile_info fallback for '{clean_user}'")
-        if user_id := await self._fetch_user_id_from_web_profile_info(clean_user):
-            log.API.debug(f"Resolved user ID '{user_id}' via web_profile_info for '{clean_user}'")
-            return user_id
-
-        if "/accounts/login" in final_url or "/login" in final_url:
-            raise AuthError(
-                "Instagram redirected to the login page. Authentication is required or cookies are expired."
-            )
-
-        raise UserNotFoundError(f"User '{clean_user}' does not exist.")
+        user = await resolve_user(username, headers=self.get_headers(), cookies=self.get_cookies(), proxy=self.proxy)
+        return user.user_id
 
     @abstractmethod
     async def fetch_live_info(self, user_id: str) -> dict[str, Any]:
@@ -177,10 +48,7 @@ class InstagramClient(ABC):
         pass
 
     async def get_mpd(self, identifier: str) -> str:
-        clean_id = identifier.strip()
-        if "instagram.com/" in clean_id:
-            clean_id = clean_id.rstrip("/").split("instagram.com/")[-1].split("/")[0]
-        clean_id = clean_id.lstrip("@").strip()
+        clean_id = normalize_identifier(identifier)
 
         if not clean_id.isdigit():
             log.API.debug(f"Resolving user ID for username: '{clean_id}'")

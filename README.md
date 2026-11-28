@@ -61,14 +61,14 @@ You can manually find the manifest URL (`.mpd`) thourgh the browser:
 
 ### Using Instagram Usernames (Requires Authentication)
 
-To download by specifying a username, profile link, or user ID, you must authenticate with Instagram. Two authentication methods are supported: **Cookie-based** and **Credentials-based (`instagrapi`)**.
+To download by specifying a username, profile link, or user ID, you must authenticate with Instagram. Two authentication methods are supported: **Cookie-based** and **Credentials-based**.
 
 > [!WARNING]
 > Instagram is known for flagging accounts that make automated requests. Continuously polling a user's live status **may get your account flagged or temporarily blocked**. Use this feature at your own risk.
 
 #### 1. Cookie-Based Authentication
 
-This method uses session cookies exported from your browser and does not require `instagrapi`.
+This method uses session cookies exported from your browser.
 
 1.  **Export your Instagram cookies:**
 
@@ -79,16 +79,11 @@ This method uses session cookies exported from your browser and does not require
     instarec <username> my_video.mkv --cookies cookies.txt
     ```
 
-#### 2. Credentials-Based Authentication (instagrapi)
+#### 2. Credentials-Based Authentication
 
-1.  **Install the `instagram` extra:**
+This method logs in with your username and password through [aiograpi](https://github.com/subzeroid/aiograpi).
 
-    `instagrapi` is an optional dependency used for username/password login. Install it with the `instagram` extra:
-    ```bash
-    pip install "instarec[instagram]"
-    ```
-
-2.  **Configure Credentials:**
+1.  **Configure Credentials:**
 
     Create a `credentials.json` file in the default configuration directory:
     *   **Linux**: `~/.config/instarec/credentials.json`

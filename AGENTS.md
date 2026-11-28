@@ -11,21 +11,22 @@ maintainer reviews and commits them.
 
 ## Development
 
-The project is managed with [uv](https://docs.astral.sh/uv/) (Python >= 3.10). `ffmpeg` and `ffprobe` must be on `PATH`.
+The project is managed with [uv](https://docs.astral.sh/uv/) (Python >= 3.11). `ffmpeg` and `ffprobe` must be on `PATH`.
 Tools (`ruff`, `pytest`, `instarec`) live inside `.venv` and are not assumed to be on global `PATH` — always invoke them
 via `uv run`.
 
-- Setup: `uv sync --all-extras` creates `.venv/` with the project installed in editable mode, the `instagram` extra
-  (`instagrapi`, `PySocks`), and the `dev` group (`pytest`, `ruff`).
+- Setup: `uv sync` creates `.venv/` with the project installed in editable mode and the `dev` group (`pytest`,
+  `ruff`).
 - Run the local CLI: `uv run instarec <url_or_username> out.mkv` (picks up code changes without reinstalling).
 - Tests: `uv run pytest` (note: `tests/test_cli.py` invokes the `instarec` script on `PATH`, so running via `uv run` is
-  required).
+  required). They're plain functions without network access: async code runs through `asyncio.run`, and Instagram is
+  replaced by small fakes (a fake `InstagramSession` for the watcher, a fake aiograpi client for the session).
 - Lint & format: `uv run ruff check` and `uv run ruff format` (or `uv run ruff format --check`). Run both before
   finishing any change.
-- Dependencies: add with `uv add <pkg>` (`--optional instagram` / `--dev` as appropriate) so `uv.lock` stays in sync;
+- Dependencies: add with `uv add <pkg>` (`--dev` for dev tools) so `uv.lock` stays in sync;
   include the updated `uv.lock` in your changes.
-- CI (`.github/workflows/test.yaml`) runs `uv sync --locked --all-extras`, `uv run instarec --help`, and
-  `uv run pytest tests/` on Python 3.10–3.13. Publishing to PyPI (`publish.yml`) runs on GitHub releases or manual
+- CI (`.github/workflows/test.yaml`) runs `uv sync --locked`, `uv run instarec --help`, and
+  `uv run pytest tests/` on Python 3.11–3.13. Publishing to PyPI (`publish.yml`) runs on GitHub releases or manual
   `workflow_dispatch`: runs tests first, then `uv build` and uploads via trusted publishing. The package version lives in
   `pyproject.toml`.
 
@@ -80,14 +81,23 @@ instarec/
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
   utils.py          Async subprocess runner, ffprobe helpers, formatting helpers
   log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`
-  instagram/        Resolving a username / profile URL / user ID to an MPD URL
-    __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient (needs the `instagram` extra)
-    client.py       InstagramClient ABC: user ID resolution (HTML scraping + web_profile_info fallback via curl_cffi), get_mpd()
+  instagram/        Resolving a username / profile URL / user ID to an MPD URL, and watching for lives over push
+    __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient
+    client.py       InstagramClient ABC: fetch_user_id() via lookup.resolve_user, get_mpd()
+    lookup.py       resolve_user() -> UserInfo: profile HTML scraping + web_profile_info fallback via curl_cffi
     cookies.py      CookieClient: Netscape cookie file (MozillaCookieJar), web API via curl_cffi
-    credentials.py  CredentialsClient: instagrapi login/2FA, credentials.json & session.json in platformdirs config dir
-    exceptions.py   InstagramError hierarchy (AuthError, UserNotFoundError, UserNotLiveError, MissingDependencyError)
+    credentials.py  CredentialsClient: InstagramClient over an InstagramSession, credentials.json & session.json in
+                    the platformdirs config dir
+    session.py      Credentials, load_credentials(), InstagramSession: aiograpi login/2FA, session file that keeps
+                    the device identity (clear_auth), private_request() with one re-login on LoginRequired
+    watcher.py      LiveWatcher: FBNS push listener (reconnect/re-login ladder), Broadcast, WatcherState
+    _throttle.py    ConnectionLogThrottler: keeps a flapping push connection from flooding the log
+    exceptions.py   InstagramError hierarchy (AuthError, UserNotFoundError, UserNotLiveError)
 tests/
   test_cli.py       CLI smoke tests (--help, --version) run against the installed `instarec` entry point
+  test_lookup.py    Identifier normalization and profile HTML parsing
+  test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
+  test_watcher.py   Broadcast parsing, live push handling, the recovery ladder
 ```
 
 ## Main flows
@@ -95,7 +105,7 @@ tests/
 ### 1. CLI startup (`cli.main_entry`)
 
 1. Parse args, configure logging (`TqdmStreamHandler` so logs don't break progress bars; `TaskNameFilter` defaults
-   `task_name` to `SYSTEM`; suppresses noisy `instagrapi` / `private_request` loggers unless `-v`). Default the output
+   `task_name` to `SYSTEM`; suppresses noisy `aiograpi` / `*_request` loggers unless `-v`). Default the output
    extension to `.mkv` if omitted.
 2. If the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL. Otherwise resolve it via
    `resolve_mpd_url` (`async with instagram.get_client(...) as client: await client.get_mpd(identifier)`); Instagram
@@ -113,16 +123,16 @@ Normalize the identifier (strip profile URL, `@`) → resolve a numeric user ID 
 `live/web_info` for `dash_abr_playback_url` → if not live, check the user's story feed `broadcast` (covers co-hosts) →
 otherwise raise `UserNotLiveError`.
 
-- **User ID resolution (`InstagramClient.fetch_user_id`)**: shared by both clients via `curl_cffi`
-  (`AsyncSession(impersonate="chrome")`). Scrapes `https://www.instagram.com/{username}/` HTML for Relay JSON
+- **User ID resolution (`InstagramClient.fetch_user_id` → `lookup.resolve_user`)**: shared by both clients via
+  `curl_cffi` (`AsyncSession(impersonate="chrome")`). Scrapes `https://www.instagram.com/{username}/` HTML for Relay JSON
   (`xig_user_by_username`) or regex ID patterns, falling back to `i.instagram.com/api/v1/users/web_profile_info/`.
 - **`CookieClient` (`--cookies`)**: loads a Netscape cookie file (`MozillaCookieJar`), sets `x-csrftoken` from the
   `csrftoken` cookie, and queries the web live/story endpoints via `curl_cffi`.
-- **`CredentialsClient` (default, requires `instarec[instagram]`)**: reads `username`, `password`, and optional
-  `totp_seed` (`totp` / `2fa_seed`) from `--credentials` or `<user_config_dir>/instarec/credentials.json` and caches the
-  session (preserving device UUIDs across re-logins) in `<user_config_dir>/instarec/session.json`. Runs blocking
-  `instagrapi` calls via `asyncio.to_thread`, retries once with a full re-login on `LoginRequired`, and exposes its
-  session cookies via `get_cookies()` so `InstagramClient.fetch_user_id` can use them with `curl_cffi`.
+- **`CredentialsClient` (default)**: reads `username`, `password`, and optional `totp_seed` (`totp` / `2fa_seed`) from
+  `--credentials` or `<user_config_dir>/instarec/credentials.json` and builds an `InstagramSession` cached in
+  `<user_config_dir>/instarec/session.json` (preserving device UUIDs across re-logins). The session logs in with
+  aiograpi, retries once with a full re-login on `LoginRequired`, and exposes its cookies via `get_cookies()` so
+  `InstagramClient.fetch_user_id` can use them with `curl_cffi`.
 
 ### 3. Download (`StreamDownloader.run`)
 

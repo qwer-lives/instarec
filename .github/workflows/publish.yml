@@ -11,7 +11,7 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
       - name: Install package and dependencies
-        run: uv sync --locked --all-extras
+        run: uv sync --locked
       - name: Smoke test CLI
         run: uv run instarec --help
       - name: Run pytest
