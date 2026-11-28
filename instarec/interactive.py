@@ -4,24 +4,13 @@ import aiohttp
 from lxml import etree
 
 from . import mpd
-from .utils import format_bandwidth
 
 
-def _display_representations(reps: list[etree._Element], media_type: str):
+def _select(reps: list[etree._Element], media_type: str) -> str:
+    sorted_reps = sorted(reps, key=lambda r: int(r.get("bandwidth", 0)), reverse=True)
     print(f"\n--- Available {media_type.capitalize()} Streams ---")
-    sorted_reps = sorted(reps, key=lambda r: int(r.get("bandwidth", 0)), reverse=True)
     for i, rep in enumerate(sorted_reps):
-        info = [f"[{i + 1}] ID: {rep.get('id', 'N/A')}"]
-        if media_type == "video":
-            res = f"{rep.get('width', '?')}x{rep.get('height', '?')}"
-            info.append(f"Resolution: {res}")
-        info.append(f"Bandwidth: {format_bandwidth(rep.get('bandwidth'))}")
-        info.append(f"Codecs: {rep.get('codecs', 'N/A')}")
-        print(" | ".join(info))
-
-
-def _prompt_for_selection(reps: list[etree._Element], media_type: str) -> str:
-    sorted_reps = sorted(reps, key=lambda r: int(r.get("bandwidth", 0)), reverse=True)
+        print(f"[{i + 1}] {mpd.format_rep_info(rep, media_type)}")
     while True:
         try:
             choice = input(f"Select a {media_type} stream (enter number, press Enter for best): ")
@@ -64,8 +53,7 @@ async def interactive_stream_selection(mpd_url: str) -> dict[str, str | None]:
         selected_video_id = video_reps[0].get("id")
         print(f"\n--- Video Stream ---\nOnly one video stream found. Automatically selecting: ID='{selected_video_id}'")
     else:
-        _display_representations(video_reps, "video")
-        selected_video_id = _prompt_for_selection(video_reps, "video")
+        selected_video_id = _select(video_reps, "video")
 
     selected_audio_id: str | None = None
     if not audio_reps:
@@ -74,7 +62,6 @@ async def interactive_stream_selection(mpd_url: str) -> dict[str, str | None]:
         selected_audio_id = audio_reps[0].get("id")
         print(f"\n--- Audio Stream ---\nOnly one audio stream found. Automatically selecting: ID='{selected_audio_id}'")
     else:
-        _display_representations(audio_reps, "audio")
-        selected_audio_id = _prompt_for_selection(audio_reps, "audio")
+        selected_audio_id = _select(audio_reps, "audio")
 
     return {"video_id": selected_video_id, "audio_id": selected_audio_id}

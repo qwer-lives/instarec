@@ -248,8 +248,8 @@ def stop_on_interrupt(downloader: StreamDownloader):
             signal.signal(sig, handler)
 
 
-async def main(args: argparse.Namespace) -> None:
-    downloader = StreamDownloader(args.url_or_username, args.output_path, record_options(args))
+async def record(args: argparse.Namespace, mpd_url: str) -> None:
+    downloader = StreamDownloader(mpd_url, args.output_path, record_options(args))
     with stop_on_interrupt(downloader):
         summary = await downloader.run()
     log.SUMMARY.info(f"Segments recorded: {', '.join(track_line(track) for track in summary['tracks'])}.")
@@ -261,11 +261,42 @@ def track_line(track: dict) -> str:
     return f"{track['name']} {track['written']}/{track['expected']}" + (f" (missing {missing})" if missing else "")
 
 
-async def resolve_mpd_url(
-    identifier: str, cookie_file: str | None, proxy: str | None, credentials_file: str | None = None
-) -> str:
-    async with instagram.get_client(cookie_file=cookie_file, proxy=proxy, credentials_file=credentials_file) as client:
-        return await client.get_mpd(identifier)
+async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
+    """The MPD URL to record: the input itself if it is one, else the live of the given username / profile / user ID."""
+    identifier: str = args.url_or_username
+    if "live-dash" in identifier.lower() and ".mpd" in identifier.lower():
+        return identifier
+    try:
+        async with instagram.get_client(
+            cookie_file=args.cookies, proxy=args.proxy, credentials_file=args.credentials
+        ) as client:
+            return await client.get_mpd(identifier)
+    except (instagram.UserNotLiveError, instagram.UserNotFoundError) as e:
+        log.MAIN.error(f"Not Found error: {e}")
+    except instagram.AuthError as e:
+        log.MAIN.error(f"Authentication error: {e}")
+    except Exception as e:
+        log.MAIN.error(f"Unexpected error: {e}")
+    return None
+
+
+async def main(args: argparse.Namespace) -> int:
+    mpd_url = await resolve_mpd_url(args)
+    if mpd_url is None:
+        return 1
+
+    if args.interactive:
+        try:
+            selections = await interactive_stream_selection(mpd_url)
+        except Exception as e:
+            log.MAIN.error(f"Failed to fetch streams for interactive selection: {e}")
+            return 1
+        args.video_quality = [selections["video_id"]]
+        if selections["audio_id"]:
+            args.audio_quality = [selections["audio_id"]]
+
+    await record(args, mpd_url)
+    return 0
 
 
 def main_entry():
@@ -278,52 +309,10 @@ def main_entry():
         args.output_path += ".mkv"
         log.MAIN.info(f"No output file extension provided. Defaulting to: {args.output_path}")
 
-    input_value: str = args.url_or_username
-    mpd_url = ""
-
-    if "live-dash" in input_value.lower() and ".mpd" in input_value.lower():
-        mpd_url = input_value
-    else:
-        try:
-            mpd_url = asyncio.run(
-                resolve_mpd_url(
-                    input_value,
-                    args.cookies,
-                    args.proxy,
-                    credentials_file=getattr(args, "credentials", None),
-                )
-            )
-        except (instagram.UserNotLiveError, instagram.UserNotFoundError) as e:
-            log.MAIN.error(f"Not Found error: {e}")
-            sys.exit(1)
-        except instagram.AuthError as e:
-            log.MAIN.error(f"Authentication error: {e}")
-            sys.exit(1)
-        except ImportError as e:
-            log.MAIN.error(str(e))
-            sys.exit(1)
-        except Exception as e:
-            log.MAIN.error(f"Unexpected error: {e}")
-            sys.exit(1)
-
-    if args.interactive:
-        try:
-            selections = asyncio.run(interactive_stream_selection(mpd_url))
-            args.video_quality = [selections["video_id"]]
-            if selections["audio_id"]:
-                args.audio_quality = [selections["audio_id"]]
-        except (KeyboardInterrupt, asyncio.CancelledError):
-            log.MAIN.warning("Stream selection cancelled by user.")
-            sys.exit(0)
-        except Exception as e:
-            log.MAIN.error(f"Failed to fetch streams for interactive selection: {e}")
-            sys.exit(1)
-
-    args.url_or_username = mpd_url
-
     try:
-        asyncio.run(main(args))
+        sys.exit(asyncio.run(main(args)))
     except (KeyboardInterrupt, asyncio.CancelledError):
-        log.MAIN.warning("Download interrupted by user.")
+        log.MAIN.warning("Interrupted by user.")
     except Exception as e:
         log.MAIN.error(f"A critical error occurred: {e}", exc_info=True)
+        sys.exit(1)

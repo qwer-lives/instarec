@@ -8,7 +8,7 @@ from . import io, log, utils
 NS = {"mpd": "urn:mpeg:dash:schema:mpd:2011"}
 
 
-def _format_rep_info(rep: etree._Element, media_name: str) -> str:
+def format_rep_info(rep: etree._Element, media_name: str) -> str:
     info_parts = [f"ID='{rep.get('id')}'"]
     if media_name == "video":
         res = f"{rep.get('width', '?')}x{rep.get('height', '?')}"
@@ -27,20 +27,14 @@ def _format_rep_info(rep: etree._Element, media_name: str) -> str:
 async def fetch_and_parse_mpd(
     session: aiohttp.ClientSession, mpd_url: str, retries: int, retry_delay: float
 ) -> tuple[etree._Element | None, bool]:
-    is_ended = False
+    xml_content, headers = await io.fetch_url_content(session, mpd_url, retries, retry_delay, log.MPD)
+    is_ended = bool(headers and "x-fb-video-broadcast-ended" in headers)
+    if not xml_content:
+        return None, is_ended
     try:
-        xml_content, headers = await io.fetch_url_content(session, mpd_url, retries, retry_delay, log.MPD)
-
-        if headers and "x-fb-video-broadcast-ended" in headers:
-            is_ended = True
-
-        if not xml_content:
-            return None, is_ended
-
         return etree.fromstring(xml_content), is_ended
-
-    except (etree.XMLSyntaxError, Exception):
-        log.MPD.exception("Failed to parse MPD XML. This may happen normally at the end of a stream.")
+    except etree.XMLSyntaxError as e:
+        log.MPD.warning(f"Failed to parse the MPD: {e}")
         return None, is_ended
 
 
@@ -97,7 +91,7 @@ def select_representation(root: etree._Element, media_type: str, preferred_ids: 
             for rep in all_reps:
                 if rep.get("id") == rep_id:
                     log.INIT.info(
-                        f"Found user-specified {media_name} representation: {_format_rep_info(rep, media_name)}"
+                        f"Found user-specified {media_name} representation: {format_rep_info(rep, media_name)}"
                     )
                     return rep
         log.INIT.warning(
@@ -106,5 +100,5 @@ def select_representation(root: etree._Element, media_type: str, preferred_ids: 
 
     log.INIT.debug(f"Selecting best {media_name} representation by highest bitrate.")
     best_rep = max(all_reps, key=lambda r: int(r.get("bandwidth", 0)))
-    log.INIT.info(f"Selected {media_name} representation: {_format_rep_info(best_rep, media_name)}")
+    log.INIT.info(f"Selected {media_name} representation: {format_rep_info(best_rep, media_name)}")
     return best_rep

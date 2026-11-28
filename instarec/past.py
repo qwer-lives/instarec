@@ -23,7 +23,7 @@ async def check_url_exists(
                         return timestamp
                     if 400 <= response.status < 500 and response.status != 429:
                         return None
-            except (TimeoutError, aiohttp.ClientError, RuntimeError, asyncio.CancelledError):
+            except (TimeoutError, aiohttp.ClientError, RuntimeError):
                 if attempt == downloader.options.check_url_retries - 1:
                     return None
                 await asyncio.sleep(0.5)

@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin
 
-import aiofiles
 import aiohttp
 from aiohttp.client_reqrep import CIMultiDictProxy
 
@@ -53,9 +52,14 @@ async def download_file(
     )
     if content:
         path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiofiles.open(path, "wb") as f:
-            await f.write(content)
+        await asyncio.to_thread(path.write_bytes, content)
     return content
+
+
+def _append_pair(video_path: Path, video: bytes, audio_path: Path, audio: bytes) -> None:
+    for path, data in ((video_path, video), (audio_path, audio)):
+        with path.open("ab") as f:
+            f.write(data)
 
 
 async def download_and_append_segment(
@@ -80,10 +84,7 @@ async def download_and_append_segment(
 
     if video_content and audio_content:
         log.debug(f"Downloaded segment pair for t={timestamp}")
-        async with aiofiles.open(video_path, "ab") as f_vid:
-            await f_vid.write(video_content)
-        async with aiofiles.open(audio_path, "ab") as f_aud:
-            await f_aud.write(audio_content)
+        await asyncio.to_thread(_append_pair, video_path, video_content, audio_path, audio_content)
         downloader.bytes_written[track] += len(video_content) + len(audio_content)
         downloader.segment_results[track].append((timestamp, True))
         downloader.latest_video[track] = video_content

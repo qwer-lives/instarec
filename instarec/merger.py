@@ -20,28 +20,19 @@ def _parse_progress(output: str) -> dict[str, int | float]:
     return parsed
 
 
-def _concatenate(destination: Path, *sources: Path):
-    with destination.open("wb") as f_dest:
-        for source in sources:
-            if source.exists():
-                with source.open("rb") as f_src:
-                    shutil.copyfileobj(f_src, f_dest)
+def _concat_input(*parts: Path) -> str | None:
+    """An ffmpeg `concat:` input that reads the non-empty parts back to back, or None if there are none."""
+    paths = [str(part.resolve()) for part in parts if part.exists() and part.stat().st_size]
+    return "concat:" + "|".join(paths) if paths else None
 
 
 async def finalize_video(downloader: "StreamDownloader"):
     log.MERGE.debug("Starting final merge process...")
 
-    video_full_path = downloader.segments_dir / "video_full.mp4"
-    audio_full_path = downloader.segments_dir / "audio_full.mp4"
-
-    log.MERGE.info("Concatenating video files...")
-    await asyncio.to_thread(_concatenate, video_full_path, downloader.video_past_path, downloader.video_live_path)
-
-    log.MERGE.info("Concatenating audio files...")
-    await asyncio.to_thread(_concatenate, audio_full_path, downloader.audio_past_path, downloader.audio_live_path)
-
-    if not video_full_path.exists() or video_full_path.stat().st_size == 0:
-        log.MERGE.error("No video data was downloaded. Cannot create final file.")
+    video_input = _concat_input(downloader.video_past_path, downloader.video_live_path)
+    audio_input = _concat_input(downloader.audio_past_path, downloader.audio_live_path)
+    if video_input is None or audio_input is None:
+        log.MERGE.error("No video or audio data was downloaded. Cannot create final file.")
         return
 
     try:
@@ -51,9 +42,9 @@ async def finalize_video(downloader: "StreamDownloader"):
             "-loglevel",
             "error",
             "-i",
-            str(video_full_path),
+            video_input,
             "-i",
-            str(audio_full_path),
+            audio_input,
             "-c",
             "copy",
             "-progress",

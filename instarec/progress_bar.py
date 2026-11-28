@@ -23,9 +23,5 @@ class ProgressBar:
         self._update_description()
         self._pbar.update(amount)
 
-    def set_total(self, new_total: int):
-        self._pbar.total = new_total
-        self._pbar.refresh()
-
     def close(self):
         self._pbar.close()

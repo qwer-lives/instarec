@@ -39,10 +39,10 @@ patterns, and error handling rather than introducing new conventions:
   strict rule set (`__init__.py` is excluded). Key rules to keep in mind:
   - `ERA`: **No commented-out code** — delete dead code instead of commenting it out.
   - `PTH`: Use `pathlib.Path` methods (`Path.open()`, `.exists()`, `.unlink()`) instead of `os.path` or builtin `open()`.
-  - `ASYNC`: Never use blocking file I/O or `time.sleep` in `async def` functions; use `aiofiles`, `asyncio.sleep`, or
-    `asyncio.to_thread`. The same goes for sync helpers called from them, which ruff can't see through: run
-    `ffmpeg` with `utils.run_process`, never `subprocess.run`, so concurrent recordings in one event loop don't
-    stall each other.
+  - `ASYNC`: Never use blocking file I/O or `time.sleep` in `async def` functions; use `asyncio.to_thread` (file I/O
+    goes through small sync helpers, e.g. `io._append_pair`) or `asyncio.sleep`. The same goes for sync helpers called
+    from them, which ruff can't see through: run `ffmpeg` with `utils.run_process`, never `subprocess.run`, so
+    concurrent recordings in one event loop don't stall each other.
   - `S` (`flake8-bandit`): `subprocess.run` with dynamic args in `instarec/` requires `# noqa: S603` (`tests/**` ignores
     `S101`, `S607`, `PLW1510`).
   - `TRY301`: Raising and catching an exception inside the same `try` block is flagged; use a helper or restructure.
@@ -108,15 +108,16 @@ tests/
 1. Parse args, configure logging (`TqdmStreamHandler` so logs don't break progress bars; `TaskNameFilter` defaults
    `task_name` to `SYSTEM`; suppresses noisy `aiograpi` / `*_request` loggers unless `-v`). Default the output
    extension to `.mkv` if omitted.
-2. If the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL. Otherwise resolve it via
-   `resolve_mpd_url` (`async with instagram.get_client(...) as client: await client.get_mpd(identifier)`); Instagram
-   errors are logged and exit with status 1.
-3. With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation IDs,
-   which override `--video-quality` / `--audio-quality`.
-4. Build `RecordOptions` from the args (`record_options`) and run `asyncio.run(main(args))`: `main` creates the
-   `StreamDownloader`, installs `stop_on_interrupt` (the first SIGINT, or SIGBREAK on Windows, calls `stop()`; the second
-   cancels the task, aborting the merge), awaits `run()` and logs the recorded segments per track from its summary
-   (also after the first Ctrl+C, which merges and returns normally).
+2. `asyncio.run(main(args))` runs the rest in one event loop and exits with its status (1 on any error before the
+   recording, or an unexpected one during it):
+   - `resolve_mpd_url`: if the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL; otherwise
+     `async with instagram.get_client(...) as client: await client.get_mpd(identifier)`. Instagram errors are logged.
+   - With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation
+     IDs, which override `--video-quality` / `--audio-quality`.
+   - `record`: builds `RecordOptions` from the args (`record_options`), creates the `StreamDownloader`, installs
+     `stop_on_interrupt` (the first SIGINT, or SIGBREAK on Windows, calls `stop()`; the second cancels the task,
+     aborting the merge), awaits `run()` and logs the recorded segments per track from its summary (also after the
+     first Ctrl+C, which merges and returns normally).
 
 ### 2. MPD resolution (`instagram.InstagramClient.get_mpd`)
 
@@ -165,8 +166,8 @@ through `call_soon_threadsafe`, so it works from any thread.
      `search_forwards_for_next_segment` fires concurrent
      `HEAD` requests (bounded by `--max-search-requests`) in batches of `--search-chunk-size` up to
      `--end-stream-miss-threshold`. Both loops check `stop_event` between segments / batches.
-5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` concatenates `*_past.tmp` +
-   `*_live.tmp` into `video_full.mp4` / `audio_full.mp4` in a thread, muxes them with `ffmpeg -c copy` through
+5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` muxes video and audio with
+   `ffmpeg -c copy`, each read as `concat:<*_past.tmp>|<*_live.tmp>` (no intermediate copy), through
    `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the segments dir
    unless `--keep-segments`. `run()` then returns `summary()` (`loss_check.json_summary`).
 
