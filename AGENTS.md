@@ -58,15 +58,18 @@ patterns, and error handling rather than introducing new conventions:
   from `downloader.options` (`RecordOptions`).
 - The public API is what `instarec/__init__.py` exports (`StreamDownloader`, `RecordOptions`, `RecordingError` and its
   subclasses). Keep the README's "Using instarec as a Library" section in sync with it.
-- Keep the `README.md` argument table in sync with `instarec/cli.py` when adding or changing CLI options.
+- Keep the `README.md` argument tables (shared, `record` only, `watch` only) in sync with `instarec/cli.py` when adding
+  or changing CLI options.
 
 ## Structure
 
 ```
 instarec/
   __init__.py       Public API: StreamDownloader, RecordOptions, RecordingError classes
-  cli.py            Entry point (`instarec` script -> cli:main_entry): argparse, logging setup, MPD resolution, Ctrl+C
-                    handling, run
+  cli.py            Entry point (`instarec` script -> cli:main_entry): `record` / `watch` subcommands (bare form =
+                    record), logging setup, MPD resolution, --wait, Ctrl+C handling
+  watch.py          `instarec watch`: Targets (name -> user ID, cached), Recordings (one StreamDownloader task per
+                    broadcast, dedup, --max-concurrent, output templates, --log-dir), watch(), wait_for_live()
   options.py        RecordOptions dataclass: recording settings, defaults shared with the CLI arguments
   exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
@@ -78,45 +81,56 @@ instarec/
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
   interactive.py    Interactive quality selection prompt (-i)
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
-  utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth()
-  log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`
+  utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth(), segments_line()
+  log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`;
+                    FORMAT (the CLI's log line format)
   instagram/        Resolving a username / profile URL / user ID to an MPD URL, and watching for lives over push
     __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient
-    client.py       InstagramClient ABC: fetch_user_id() via lookup.resolve_user, get_mpd()
+    client.py       InstagramClient ABC: user_id_of() / fetch_user_id() via lookup.resolve_user, get_mpd()
     lookup.py       resolve_user() -> UserInfo: profile HTML scraping + web_profile_info fallback via curl_cffi
     cookies.py      CookieClient: Netscape cookie file (MozillaCookieJar), web API via curl_cffi
-    credentials.py  CredentialsClient: InstagramClient over an InstagramSession, credentials.json & session.json in
-                    the platformdirs config dir
+    credentials.py  CONFIG_DIR; CredentialsClient: InstagramClient over an InstagramSession, credentials.json &
+                    session.json in the platformdirs config dir
     session.py      Credentials, load_credentials(), InstagramSession: aiograpi login/2FA, session file that keeps
                     the device identity (clear_auth), private_request() with one re-login on LoginRequired
     watcher.py      LiveWatcher: FBNS push listener (reconnect/re-login ladder), Broadcast, WatcherState
     _throttle.py    ConnectionLogThrottler: keeps a flapping push connection from flooding the log
     exceptions.py   InstagramError hierarchy (AuthError, UserNotFoundError, UserNotLiveError)
 tests/
-  test_cli.py       CLI smoke tests (--help, --version) run against the installed `instarec` entry point
+  test_cli.py       CLI smoke tests (--help, watch --help, --version) run against the installed `instarec` entry point
+  test_cli_args.py  parse_args(): implied `record`, starec's argv, watch options, rejected combinations
   test_lookup.py    Identifier normalization and profile HTML parsing
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
   test_watcher.py   Broadcast parsing, live push handling, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
+  test_past.py      Past recovery's start at publishFrameTime (fake network calls)
+  test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
+                    (cache, file reload), wait_for_live with a fake LiveWatcher
 ```
 
 ## Main flows
 
 ### 1. CLI startup (`cli.main_entry`)
 
-1. Parse args, configure logging (`TqdmStreamHandler` so logs don't break progress bars; `TaskNameFilter` defaults
-   `task_name` to `SYSTEM`; suppresses noisy `aiograpi` / `*_request` loggers unless `-v`). Default the output
-   extension to `.mkv` if omitted.
-2. `asyncio.run(main(args))` runs the rest in one event loop and exits with its status (1 on any error before the
-   recording, or an unexpected one during it):
+1. `parse_args`: if the first argument isn't `record`, `watch`, `-h`, `--help` or `--version`, insert `record`, so the
+   bare `instarec <url_or_username> <output_path>` keeps working. Both subparsers share two parent parsers
+   (`_common_options`: credentials and logging; `_recording_options`: everything that becomes `RecordOptions`);
+   `--cookies`, `-i` and `--wait` exist only on `record`. Invalid combinations (`--wait` + `--cookies`, `watch` without
+   targets or with targets and `--any`, a bad `--output` template) are `parser.error`s.
+2. Configure logging (`TqdmStreamHandler` so logs don't break progress bars; `TaskNameFilter` defaults `task_name` to
+   `SYSTEM`; `log.FORMAT`; suppresses noisy `aiograpi` / `*_request` loggers unless `-v`). For `record`, default the
+   output extension to `.mkv` if omitted.
+3. `asyncio.run(main(args))` (`record`) or `asyncio.run(watch_main(args))` runs the rest in one event loop and exits with
+   its status (1 on any error before the recording, or an unexpected one during it):
    - `resolve_mpd_url`: if the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL; otherwise
-     `async with instagram.get_client(...) as client: await client.get_mpd(identifier)`. Instagram errors are logged.
+     `async with instagram.get_client(...) as client`: `client.user_id_of(identifier)`, then `client.get_mpd(user_id)`.
+     With `--wait`, a `UserNotLiveError` turns into `watch.wait_for_live(client.session, user_id)`: a `LiveWatcher`
+     that accepts only that user and returns its first broadcast. Instagram errors are logged.
    - With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation
      IDs, which override `--video-quality` / `--audio-quality`.
    - `record`: builds `RecordOptions` from the args (`record_options`), creates the `StreamDownloader`, installs
-     `stop_on_interrupt` (the first SIGINT, or SIGBREAK on Windows, calls `stop()`; the second cancels the task,
-     aborting the merge), awaits `run()` and logs the recorded segments per track from its summary (also after the
-     first Ctrl+C, which merges and returns normally).
+     `stop_on_interrupt(stop, …)` (the first SIGINT, or SIGBREAK on Windows, calls `stop`; the second cancels the task,
+     aborting the merge), awaits `run()` and logs the recorded segments per track (`utils.segments_line`).
 
 ### 2. MPD resolution (`instagram.InstagramClient.get_mpd`)
 
@@ -135,7 +149,23 @@ otherwise raise `UserNotLiveError`.
   aiograpi, retries once with a full re-login on `LoginRequired`, and exposes its cookies via `get_cookies()` so
   `InstagramClient.fetch_user_id` can use them with `curl_cffi`.
 
-### 3. Download (`StreamDownloader.run`)
+### 3. Watch (`instarec watch`: `cli.watch_main` → `watch.watch`)
+
+1. Load `credentials.json` (warn without `totp_seed`). Unless `--any`, `watch.Targets` resolves the targets (command
+   line + `--targets-file`): numeric IDs as they are, usernames from `<user_config_dir>/instarec/user_ids.json` or
+   `lookup.resolve_user` (web, one lookup per new name, cached).
+2. `watch.Recordings` gets `RecordOptions` with `progress=False`, the `--output` template, `--max-concurrent` (a
+   semaphore) and `--log-dir`.
+3. `watch.watch` runs `LiveWatcher(session, recordings.on_live, accept_user=targets.accepts)` until the first Ctrl+C
+   sets the stop event, plus `Targets.reload_on_change` (mtime check every 10 s) with a targets file.
+   `Recordings.on_live` ignores broadcast IDs it has seen and starts each new broadcast as its own task (not the
+   watcher's, so stopping the watcher doesn't cancel it): set `log.RECORDING` to the username, fill the template
+   (`output_path`, file-name-safe values), wait for a slot, add a per-recording `FileHandler` filtered on the
+   `recording` attribute, `StreamDownloader.run()`, log the segments line.
+4. After the watcher stops, `Recordings.stop()` stops every recording gracefully and `wait()` waits for every merge; a
+   second Ctrl+C cancels the main task, which cancels the recordings (aborting their merges).
+
+### 4. Download (`StreamDownloader.run`)
 
 All download state lives on the `StreamDownloader` instance (`options`, `session`, `stream_info`,
 `live_download_queue`, `stop_event`, `segment_results`, `bytes_written`,

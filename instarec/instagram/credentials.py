@@ -9,13 +9,14 @@ from .client import InstagramClient
 from .exceptions import AuthError, InstagramError, UserNotFoundError
 from .session import InstagramSession, load_credentials
 
+CONFIG_DIR = user_config_path("instarec", "instarec")
+
 
 class CredentialsClient(InstagramClient):
     def __init__(self, proxy: str | None = None, credentials_path: str | Path | None = None):
         super().__init__(proxy)
-        config_dir = user_config_path("instarec", "instarec")
-        self.credentials_path = Path(credentials_path) if credentials_path else (config_dir / "credentials.json")
-        self.session_path = config_dir / "session.json"
+        self.credentials_path = Path(credentials_path) if credentials_path else (CONFIG_DIR / "credentials.json")
+        self.session_path = CONFIG_DIR / "session.json"
         self.session: InstagramSession | None = None
 
     async def __aenter__(self):

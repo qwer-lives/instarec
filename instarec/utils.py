@@ -53,3 +53,13 @@ def next_segment_time(segment: bytes) -> int | None:
     except struct.error:
         return None
     return None
+
+
+def segments_line(summary: dict) -> str:
+    """`past 3/4 (missing 1), live 19/19`: written/expected segments per track and the missing indexes (`a-b`)."""
+    parts = []
+    for track in summary["tracks"]:
+        missing = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in track["missing_ranges"])
+        counts = f"{track['name']} {track['written']}/{track['expected']}"
+        parts.append(f"{counts} (missing {missing})" if missing else counts)
+    return ", ".join(parts)

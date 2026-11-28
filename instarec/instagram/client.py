@@ -47,14 +47,16 @@ class InstagramClient(ABC):
     async def fetch_story_feed_info(self, user_id: str) -> dict[str, Any]:
         pass
 
-    async def get_mpd(self, identifier: str) -> str:
+    async def user_id_of(self, identifier: str) -> str:
+        """The numeric user ID of a username, `@username`, profile URL or user ID."""
         clean_id = normalize_identifier(identifier)
+        if clean_id.isdigit():
+            return clean_id
+        log.API.debug(f"Resolving user ID for username: '{clean_id}'")
+        return await self.fetch_user_id(clean_id)
 
-        if not clean_id.isdigit():
-            log.API.debug(f"Resolving user ID for username: '{clean_id}'")
-            user_id = await self.fetch_user_id(clean_id)
-        else:
-            user_id = clean_id
+    async def get_mpd(self, identifier: str) -> str:
+        user_id = await self.user_id_of(identifier)
 
         log.API.info(f"Checking live status for {user_id}...")
         try:

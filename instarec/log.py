@@ -1,6 +1,7 @@
 import logging
 from contextvars import ContextVar
 
+FORMAT = "%(asctime)s - %(levelname)s - [%(task_name)s] - %(message)s"
 LOGGER = logging.getLogger("instarec")
 LOGGER.addHandler(logging.NullHandler())
 
