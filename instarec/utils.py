@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import struct
 import subprocess
 from pathlib import Path
 from time import gmtime, strftime
@@ -42,23 +43,30 @@ async def run_process(command: list[str]) -> bytes:
     return stdout
 
 
-async def get_next_pts_from_concatenated_file(file_path: Path, ffprobe_path: str) -> int | None:
+def next_segment_time(segment: bytes) -> int | None:
+    """The `$Time$` of the segment after a DASH media segment: its `sidx` earliest presentation time plus duration.
+
+    Segments are named by presentation time, which `tfdt` (decode time) doesn't match when frames are reordered.
+    """
     try:
-        command = [
-            ffprobe_path,
-            "-v",
-            "error",
-            "-show_entries",
-            "stream=duration_ts",
-            "-of",
-            "default=nw=1:nk=1",
-            str(file_path),
-        ]
-        stdout = await run_process(command)
-        return int(stdout.decode().strip())
-    except (subprocess.CalledProcessError, ValueError):
-        log.FFPROBE.exception(f"ffprobe failed for {file_path.name}.")
+        pos = 0
+        while pos + 8 <= len(segment):
+            size, kind = struct.unpack_from(">I4s", segment, pos)
+            if kind == b"sidx":
+                if segment[pos + 8] == 0:
+                    (earliest,) = struct.unpack_from(">I", segment, pos + 20)
+                    count_at = pos + 30
+                else:
+                    (earliest,) = struct.unpack_from(">Q", segment, pos + 20)
+                    count_at = pos + 38
+                (count,) = struct.unpack_from(">H", segment, count_at)
+                return earliest + sum(struct.unpack_from(">I", segment, count_at + 6 + 12 * i)[0] for i in range(count))
+            if kind == b"moof" or size < 8:
+                return None
+            pos += size
+    except struct.error:
         return None
+    return None
 
 
 def get_video_duration(file_path: Path, ffprobe_path: str) -> float | None:

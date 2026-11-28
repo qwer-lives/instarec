@@ -79,7 +79,7 @@ instarec/
   loss_check.py     JSON summary data and the optional summary files (duration, missing segments, loss %)
   interactive.py    Interactive quality selection prompt (-i)
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
-  utils.py          Async subprocess runner, ffprobe helpers, formatting helpers
+  utils.py          Async subprocess runner, next_segment_time() (sidx parser), ffprobe duration, formatting
   log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`
   instagram/        Resolving a username / profile URL / user ID to an MPD URL, and watching for lives over push
     __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient
@@ -98,6 +98,7 @@ tests/
   test_lookup.py    Identifier normalization and profile HTML parsing
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
   test_watcher.py   Broadcast parsing, live push handling, the recovery ladder
+  test_utils.py     next_segment_time() over synthetic sidx boxes
 ```
 
 ## Main flows
@@ -158,8 +159,10 @@ through `call_soon_threadsafe`, so it works from any thread.
    - `live.process_live_downloads`: consume the queue, appending media segments (`moof`+`mdat`) to `video_live.tmp` /
      `audio_live.tmp`.
    - `past.download_past_segments` (unless `--no-past`): start at `publishFrameTime` (or forward search from 0), append
-     each segment to `*_past.tmp`, and get the next timestamp from `ffprobe`'s `stream=duration_ts` on the concatenated
-     `video_past.tmp`. On a missing segment or `ffprobe` failure, `search_forwards_for_next_segment` fires concurrent
+     each segment to `*_past.tmp`, and get the next timestamp from the video segment's `sidx` box
+     (`utils.next_segment_time`: earliest presentation time + duration; segments are named by presentation time, which
+     `tfdt` doesn't match on renditions with reordered frames). On a missing segment or no `sidx`,
+     `search_forwards_for_next_segment` fires concurrent
      `HEAD` requests (bounded by `--max-search-requests`) in batches of `--search-chunk-size` up to
      `--end-stream-miss-threshold`. Both loops check `stop_event` between segments / batches.
 5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` concatenates `*_past.tmp` +

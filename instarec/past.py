@@ -6,7 +6,7 @@ import aiohttp
 
 from . import io, log
 from .progress_bar import ProgressBar
-from .utils import get_next_pts_from_concatenated_file
+from .utils import next_segment_time
 
 if TYPE_CHECKING:
     from .downloader import StreamDownloader
@@ -101,21 +101,19 @@ async def download_past_segments(downloader: "StreamDownloader"):
             loop_start_time = asyncio.get_running_loop().time()
             downloader.total_expected_segments += 1
 
-            was_successful = await io.download_and_append_segment(
+            video_segment = await io.download_and_append_segment(
                 downloader, current_t, "past", downloader.video_past_path, downloader.audio_past_path, log.PAST
             )
-            if was_successful:
+            if video_segment:
                 if downloader.first_segment_t is None or current_t < downloader.first_segment_t:
                     downloader.first_segment_t = current_t
 
-                next_t = await get_next_pts_from_concatenated_file(
-                    downloader.video_past_path, downloader.options.ffprobe_path
-                )
-                if next_t is not None:
+                next_t = next_segment_time(video_segment)
+                if next_t is not None and next_t > current_t:
                     progress_bar.update(next_t - current_t)
                     current_t = next_t
                 else:
-                    log.PAST.warning(f"Could not get next PTS after t={current_t}. Searching for next segment...")
+                    log.PAST.warning(f"No segment duration (sidx) at t={current_t}. Searching for next segment...")
                     old_t = current_t
                     current_t = await search_forwards_for_next_segment(downloader, current_t + 1)
                     if current_t:

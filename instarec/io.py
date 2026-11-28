@@ -65,7 +65,8 @@ async def download_and_append_segment(
     video_path: Path,
     audio_path: Path,
     log: logging.LoggerAdapter,
-) -> bool:
+) -> bytes | None:
+    """Download and append the video/audio pair at `timestamp`; returns the video segment, or None if either failed."""
     video_url = urljoin(downloader.base_url, downloader.stream_info["video"]["media"].replace("$Time$", str(timestamp)))
     audio_url = urljoin(downloader.base_url, downloader.stream_info["audio"]["media"].replace("$Time$", str(timestamp)))
     retries, retry_delay = downloader.options.download_retries, downloader.options.download_retry_delay
@@ -86,7 +87,7 @@ async def download_and_append_segment(
         downloader.bytes_written[track] += len(video_content) + len(audio_content)
         downloader.segment_results[track].append((timestamp, True))
         downloader.latest_video[track] = video_content
-        return True
+        return video_content
     log.warning(f"Failed to download one or both segments for t={timestamp}")
     downloader.segment_results[track].append((timestamp, False))
-    return False
+    return None
