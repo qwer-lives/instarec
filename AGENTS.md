@@ -52,7 +52,7 @@ patterns, and error handling rather than introducing new conventions:
   `interactive.py`, which talks to the user directly). They log to the `instarec` logger (a `NullHandler` keeps library
   use silent; the CLI configures the root logger) and prefix messages with the recording's `log_context`, which
   `StreamDownloader.run()` sets in the `log.RECORDING` context variable so tasks and threads started inside inherit it.
-- Core download modules (`past.py`, `live.py`, `io.py`, `merger.py`, `loss_check.py`) are collections of plain functions
+- Core download modules (`past.py`, `live.py`, `io.py`, `merger.py`) are collections of plain functions
   that take `downloader: "StreamDownloader"` as their first argument, importing `StreamDownloader` only under
   `if TYPE_CHECKING:` to avoid circular imports. Keep that pattern instead of adding methods or classes. Settings come
   from `downloader.options` (`RecordOptions`).
@@ -71,12 +71,11 @@ instarec/
   exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
                     preview
-  mpd.py            Fetch/parse the MPD manifest (lxml), select video/audio representations
+  mpd.py            Fetch/parse the MPD manifest (xml.etree), select video/audio representations
   past.py           Recover already-broadcast segments (before the first manifest's live edge)
   live.py           Poll the manifest for new segments and download them (producer/consumer via asyncio.Queue)
   io.py             HTTP fetch with retries/exponential backoff, download + append segment pairs
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
-  loss_check.py     summary() data: per-track segments, missing ranges and bytes, merge result
   interactive.py    Interactive quality selection prompt (-i)
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
   utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth()
@@ -169,7 +168,7 @@ through `call_soon_threadsafe`, so it works from any thread.
 5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` muxes video and audio with
    `ffmpeg -c copy`, each read as `concat:<*_past.tmp>|<*_live.tmp>` (no intermediate copy), through
    `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the segments dir
-   unless `--keep-segments`. `run()` then returns `summary()` (`loss_check.json_summary`).
+   unless `--keep-segments`. `run()` then returns `summary()`.
 
 Segment URLs are built by substituting `$Time$` in the representation's `SegmentTemplate@media` and joining onto the
 MPD's base URL. A segment pair counts as successful only if both video and audio download.

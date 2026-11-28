@@ -1,12 +1,12 @@
 import sys
+import xml.etree.ElementTree as ET
 
 import aiohttp
-from lxml import etree
 
 from . import mpd
 
 
-def _select(reps: list[etree._Element], media_type: str) -> str:
+def _select(reps: list[ET.Element], media_type: str) -> str:
     sorted_reps = sorted(reps, key=lambda r: int(r.get("bandwidth", 0)), reverse=True)
     print(f"\n--- Available {media_type.capitalize()} Streams ---")
     for i, rep in enumerate(sorted_reps):
@@ -42,8 +42,8 @@ async def interactive_stream_selection(mpd_url: str) -> dict[str, str | None]:
     except aiohttp.ClientError as e:
         raise RuntimeError(f"Could not fetch manifest from URL. {e}") from e
 
-    video_reps = root.xpath('//mpd:Representation[@mimeType="video/mp4"]', namespaces=mpd.NS)
-    audio_reps = root.xpath('//mpd:Representation[@mimeType="audio/mp4"]', namespaces=mpd.NS)
+    video_reps = root.findall('.//mpd:Representation[@mimeType="video/mp4"]', mpd.NS)
+    audio_reps = root.findall('.//mpd:Representation[@mimeType="audio/mp4"]', mpd.NS)
 
     if not video_reps:
         raise RuntimeError("No video streams found in the manifest.")

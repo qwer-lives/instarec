@@ -8,9 +8,29 @@ from urllib.parse import urljoin
 import aiohttp
 from aiohttp_socks import ProxyConnector
 
-from . import io, live, log, loss_check, merger, mpd, past
+from . import io, live, log, merger, mpd, past
 from .exceptions import InitSegmentError, ManifestError
 from .options import RecordOptions
+
+
+def _track_summary(name: str, results: list[tuple[int, bool]], bytes_written: int) -> dict:
+    ordered = sorted(results)
+    missing = [index for index, (_, ok) in enumerate(ordered) if not ok]
+    ranges: list[list[int]] = []
+    for index in missing:
+        if ranges and ranges[-1][1] == index - 1:
+            ranges[-1][1] = index
+        else:
+            ranges.append([index, index])
+    return {
+        "name": name,
+        "bytes": bytes_written,
+        "expected": len(ordered),
+        "written": len(ordered) - len(missing),
+        "missing_ranges": ranges,
+        "first_t": ordered[0][0] if ordered else None,
+        "last_t": ordered[-1][0] if ordered else None,
+    }
 
 
 class StreamDownloader:
@@ -67,7 +87,19 @@ class StreamDownloader:
 
     def summary(self) -> dict[str, Any]:
         """Representations, per-track segments (with missing ranges) and bytes, and the merge result."""
-        return loss_check.json_summary(self)
+        return {
+            "version": 1,
+            "output": self.output_path.name,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+            "representations": {
+                kind: self.stream_info.get(kind, {}).get("attributes", {}) for kind in ("video", "audio")
+            },
+            "tracks": [
+                _track_summary(name, self.segment_results[name], self.bytes_written[name]) for name in ("past", "live")
+            ],
+            "merge": self.merge_result,
+        }
 
     def preview(self) -> bytes | None:
         """The video init segment followed by the latest video segment, a small decodable MP4."""

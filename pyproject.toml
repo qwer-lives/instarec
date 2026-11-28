@@ -20,7 +20,6 @@ classifiers = [
 dependencies = [
     "aiohttp",
     "aiohttp_socks",
-    "lxml",
     "tqdm",
     "platformdirs",
     "curl_cffi",
