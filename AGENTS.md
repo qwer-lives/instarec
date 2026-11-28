@@ -11,7 +11,7 @@ maintainer reviews and commits them.
 
 ## Development
 
-The project is managed with [uv](https://docs.astral.sh/uv/) (Python >= 3.11). `ffmpeg` and `ffprobe` must be on `PATH`.
+The project is managed with [uv](https://docs.astral.sh/uv/) (Python >= 3.11). `ffmpeg` must be on `PATH`.
 Tools (`ruff`, `pytest`, `instarec`) live inside `.venv` and are not assumed to be on global `PATH` — always invoke them
 via `uv run`.
 
@@ -41,14 +41,14 @@ patterns, and error handling rather than introducing new conventions:
   - `PTH`: Use `pathlib.Path` methods (`Path.open()`, `.exists()`, `.unlink()`) instead of `os.path` or builtin `open()`.
   - `ASYNC`: Never use blocking file I/O or `time.sleep` in `async def` functions; use `aiofiles`, `asyncio.sleep`, or
     `asyncio.to_thread`. The same goes for sync helpers called from them, which ruff can't see through: run
-    `ffprobe`/`ffmpeg` with `utils.run_process`, never `subprocess.run`, so concurrent recordings in one event loop don't
+    `ffmpeg` with `utils.run_process`, never `subprocess.run`, so concurrent recordings in one event loop don't
     stall each other.
   - `S` (`flake8-bandit`): `subprocess.run` with dynamic args in `instarec/` requires `# noqa: S603` (`tests/**` ignores
     `S101`, `S607`, `PLW1510`).
   - `TRY301`: Raising and catching an exception inside the same `try` block is flagged; use a helper or restructure.
 - Modern type hints (`str | None`, `list[str]`, `dict[str, Any]`) on function signatures.
 - Log through the per-task loggers in `instarec/log.py` (`MAIN`, `INIT`, `API`, `MPD`, `PAST`, `SEARCH`, `LIVE_POLL`,
-  `LIVE_DL`, `MERGE`, `SUMMARY`, `FFPROBE`) with f-strings; don't create ad-hoc loggers or use `print` (except in
+  `LIVE_DL`, `MERGE`, `SUMMARY`) with f-strings; don't create ad-hoc loggers or use `print` (except in
   `interactive.py`, which talks to the user directly). They log to the `instarec` logger (a `NullHandler` keeps library
   use silent; the CLI configures the root logger) and prefix messages with the recording's `log_context`, which
   `StreamDownloader.run()` sets in the `log.RECORDING` context variable so tasks and threads started inside inherit it.
@@ -66,7 +66,7 @@ patterns, and error handling rather than introducing new conventions:
 instarec/
   __init__.py       Public API: StreamDownloader, RecordOptions, RecordingError classes
   cli.py            Entry point (`instarec` script -> cli:main_entry): argparse, logging setup, MPD resolution, Ctrl+C
-                    handling, run, summary files
+                    handling, run
   options.py        RecordOptions dataclass: recording settings, defaults shared with the CLI arguments
   exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
@@ -76,10 +76,10 @@ instarec/
   live.py           Poll the manifest for new segments and download them (producer/consumer via asyncio.Queue)
   io.py             HTTP fetch with retries/exponential backoff, download + append segment pairs
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
-  loss_check.py     JSON summary data and the optional summary files (duration, missing segments, loss %)
+  loss_check.py     summary() data: per-track segments, missing ranges and bytes, merge result
   interactive.py    Interactive quality selection prompt (-i)
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
-  utils.py          Async subprocess runner, next_segment_time() (sidx parser), ffprobe duration, formatting
+  utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth()
   log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`
   instagram/        Resolving a username / profile URL / user ID to an MPD URL, and watching for lives over push
     __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient
@@ -115,8 +115,8 @@ tests/
    which override `--video-quality` / `--audio-quality`.
 4. Build `RecordOptions` from the args (`record_options`) and run `asyncio.run(main(args))`: `main` creates the
    `StreamDownloader`, installs `stop_on_interrupt` (the first SIGINT, or SIGBREAK on Windows, calls `stop()`; the second
-   cancels the task, aborting the merge), awaits `run()` and then writes the summary files in a thread
-   (`write_summaries`), also after an interrupt or error.
+   cancels the task, aborting the merge), awaits `run()` and logs the recorded segments per track from its summary
+   (also after the first Ctrl+C, which merges and returns normally).
 
 ### 2. MPD resolution (`instagram.InstagramClient.get_mpd`)
 
@@ -138,7 +138,7 @@ otherwise raise `UserNotLiveError`.
 ### 3. Download (`StreamDownloader.run`)
 
 All download state lives on the `StreamDownloader` instance (`options`, `session`, `stream_info`,
-`live_download_queue`, `stop_event`, `first_segment_t`, `total_expected_segments`, `missing_segment_timestamps`,
+`live_download_queue`, `stop_event`, `segment_results`, `bytes_written`,
 `video_init` / `latest_video` for `preview()`), and the task modules read/mutate it. HTTP requests during downloading
 use `aiohttp.ClientSession` (with `aiohttp_socks.ProxyConnector` when `--proxy` is set). `stop()` sets `stop_event`
 through `call_soon_threadsafe`, so it works from any thread.
@@ -168,7 +168,7 @@ through `call_soon_threadsafe`, so it works from any thread.
 5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` concatenates `*_past.tmp` +
    `*_live.tmp` into `video_full.mp4` / `audio_full.mp4` in a thread, muxes them with `ffmpeg -c copy` through
    `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the segments dir
-   unless `--keep-segments`. `run()` then returns `summary()`, the `--summary-json` data (`loss_check.json_summary`).
+   unless `--keep-segments`. `run()` then returns `summary()` (`loss_check.json_summary`).
 
 Segment URLs are built by substituting `$Time$` in the representation's `SegmentTemplate@media` and joining onto the
 MPD's base URL. A segment pair counts as successful only if both video and audio download.

@@ -18,7 +18,6 @@ class RecordOptions:
     past_segment_delay: float = 0.1
     keep_segments: bool = False
     ffmpeg_path: str = "ffmpeg"
-    ffprobe_path: str = "ffprobe"
     preferred_video_ids: list[str] | None = None
     preferred_audio_ids: list[str] | None = None
     progress: bool = False

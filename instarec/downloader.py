@@ -37,9 +37,6 @@ class StreamDownloader:
         self.stream_info: dict[str, Any] = {}
         self.live_download_queue: asyncio.Queue[int | None] = asyncio.Queue()
         self.stop_event = asyncio.Event()
-        self.first_segment_t: int | None = None
-        self.total_expected_segments: int = 0
-        self.missing_segment_timestamps: set[int] = set()
         self.segment_results: dict[str, list[tuple[int, bool]]] = {"past": [], "live": []}
         self.bytes_written: dict[str, int] = {"past": 0, "live": 0}
         self.started_at = time.time()
@@ -69,7 +66,7 @@ class StreamDownloader:
             self._loop.call_soon_threadsafe(self.stop_event.set)
 
     def summary(self) -> dict[str, Any]:
-        """The --summary-json data: representations, per-track segments and bytes, merge result."""
+        """Representations, per-track segments (with missing ranges) and bytes, and the merge result."""
         return loss_check.json_summary(self)
 
     def preview(self) -> bytes | None:

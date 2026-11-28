@@ -9,7 +9,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
-from . import instagram, log, loss_check
+from . import instagram, log
 from .downloader import StreamDownloader
 from .interactive import interactive_stream_selection
 from .options import RecordOptions
@@ -84,12 +84,6 @@ def get_argument_parser() -> argparse.ArgumentParser:
 
     log_group = parser.add_argument_group("Logging")
     log_group.add_argument("--log-file", help="Path to a file to write logs to.")
-    log_group.add_argument("--summary-file", help="Path to a file to write a download summary to.")
-    log_group.add_argument("--summary-file-korean", help="Path to a file to write a Korean download summary to.")
-    log_group.add_argument(
-        "--summary-json",
-        help="Path to a JSON file with machine-readable download stats (per-track segments and bytes, merge result).",
-    )
     verbosity_group = log_group.add_mutually_exclusive_group()
     verbosity_group.add_argument("-v", "--verbose", action="store_true", help="Enable verbose (DEBUG level) logging.")
     verbosity_group.add_argument(
@@ -183,7 +177,6 @@ def get_argument_parser() -> argparse.ArgumentParser:
         "--keep-segments", action="store_true", help="Do not delete the temporary segments directory after finishing."
     )
     output_group.add_argument("--ffmpeg-path", default=defaults.ffmpeg_path, help="Path to the ffmpeg executable.")
-    output_group.add_argument("--ffprobe-path", default=defaults.ffprobe_path, help="Path to the ffprobe executable.")
 
     return parser
 
@@ -227,20 +220,10 @@ def record_options(args: argparse.Namespace) -> RecordOptions:
         past_segment_delay=args.past_segment_delay,
         keep_segments=args.keep_segments,
         ffmpeg_path=args.ffmpeg_path,
-        ffprobe_path=args.ffprobe_path,
         preferred_video_ids=args.video_quality,
         preferred_audio_ids=args.audio_quality,
         progress=True,
     )
-
-
-def write_summaries(downloader: StreamDownloader, args: argparse.Namespace):
-    if args.summary_file:
-        loss_check.create_summary_file(downloader, Path(args.summary_file))
-    if args.summary_file_korean:
-        loss_check.create_korean_summary_file(downloader, Path(args.summary_file_korean))
-    if args.summary_json:
-        loss_check.create_json_summary(downloader, Path(args.summary_json))
 
 
 @contextlib.contextmanager
@@ -267,11 +250,15 @@ def stop_on_interrupt(downloader: StreamDownloader):
 
 async def main(args: argparse.Namespace) -> None:
     downloader = StreamDownloader(args.url_or_username, args.output_path, record_options(args))
-    try:
-        with stop_on_interrupt(downloader):
-            await downloader.run()
-    finally:
-        await asyncio.to_thread(write_summaries, downloader, args)
+    with stop_on_interrupt(downloader):
+        summary = await downloader.run()
+    log.SUMMARY.info(f"Segments recorded: {', '.join(track_line(track) for track in summary['tracks'])}.")
+
+
+def track_line(track: dict) -> str:
+    """`past 3/4 (missing 1)`: written/expected segments and the missing segment indexes (ranges as `a-b`)."""
+    missing = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in track["missing_ranges"])
+    return f"{track['name']} {track['written']}/{track['expected']}" + (f" (missing {missing})" if missing else "")
 
 
 async def resolve_mpd_url(

@@ -99,15 +99,10 @@ async def download_past_segments(downloader: "StreamDownloader"):
                 log.PAST.info("Stop requested. Ending past downloads.")
                 break
             loop_start_time = asyncio.get_running_loop().time()
-            downloader.total_expected_segments += 1
-
             video_segment = await io.download_and_append_segment(
                 downloader, current_t, "past", downloader.video_past_path, downloader.audio_past_path, log.PAST
             )
             if video_segment:
-                if downloader.first_segment_t is None or current_t < downloader.first_segment_t:
-                    downloader.first_segment_t = current_t
-
                 next_t = next_segment_time(video_segment)
                 if next_t is not None and next_t > current_t:
                     progress_bar.update(next_t - current_t)
@@ -119,7 +114,6 @@ async def download_past_segments(downloader: "StreamDownloader"):
                     if current_t:
                         progress_bar.update(current_t - old_t)
             else:
-                downloader.missing_segment_timestamps.add(current_t)
                 log.PAST.warning(f"Segment at t={current_t} missing. Searching for next available...")
                 old_t = current_t
                 current_t = await search_forwards_for_next_segment(downloader, current_t + 1)
