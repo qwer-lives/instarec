@@ -1,9 +1,20 @@
 import logging
+from contextvars import ContextVar
+
+LOGGER = logging.getLogger("instarec")
+LOGGER.addHandler(logging.NullHandler())
+
+RECORDING: ContextVar[str | None] = ContextVar("instarec_recording", default=None)
 
 
 class _TaskLogger(logging.LoggerAdapter):
     def __init__(self, task_name: str):
-        super().__init__(logging.getLogger(), {"task_name": task_name})
+        super().__init__(LOGGER, {"task_name": task_name})
+
+    def process(self, msg, kwargs):
+        recording = RECORDING.get()
+        kwargs["extra"] = {**self.extra, "recording": recording}
+        return (f"[{recording}] {msg}" if recording else msg), kwargs
 
 
 MAIN = _TaskLogger("MAIN")

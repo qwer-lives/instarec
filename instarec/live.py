@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 from typing import TYPE_CHECKING
 
 from . import io, log, mpd
@@ -14,10 +15,18 @@ async def poll_live_manifest(downloader: "StreamDownloader"):
     last_new_segment_time: float | None = None
 
     while True:
-        await asyncio.sleep(downloader.poll_interval)
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(downloader.stop_event.wait(), downloader.options.poll_interval)
+        if downloader.stop_event.is_set():
+            log.LIVE_POLL.info("Stop requested. Shutting down live poller.")
+            await downloader.live_download_queue.put(None)
+            break
 
         root, is_ended = await mpd.fetch_and_parse_mpd(
-            downloader.session, downloader.mpd_url, downloader.download_retries, downloader.download_retry_delay
+            downloader.session,
+            downloader.mpd_url,
+            downloader.options.download_retries,
+            downloader.options.download_retry_delay,
         )
 
         if root is not None:
@@ -35,7 +44,7 @@ async def poll_live_manifest(downloader: "StreamDownloader"):
                     last_new_segment_time = asyncio.get_running_loop().time()
                 elif last_new_segment_time is not None:
                     time_since_last_segment = asyncio.get_running_loop().time() - last_new_segment_time
-                    if time_since_last_segment > downloader.live_end_timeout:
+                    if time_since_last_segment > downloader.options.live_end_timeout:
                         log.LIVE_POLL.info(
                             f"No new segments for {time_since_last_segment:.2f}s. "
                             "Assuming stream has ended. Shutting down live poller."
@@ -59,7 +68,7 @@ async def process_live_downloads(downloader: "StreamDownloader"):
     downloader.video_live_path.touch()
     downloader.audio_live_path.touch()
 
-    progress_bar = ProgressBar("LIVE STREAM")
+    progress_bar = ProgressBar("LIVE STREAM", disable=not downloader.options.progress)
     last_live_t = downloader.stream_info["initial_t"]
     try:
         while True:

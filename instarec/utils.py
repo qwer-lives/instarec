@@ -1,3 +1,5 @@
+import asyncio
+import contextlib
 import subprocess
 from pathlib import Path
 from time import gmtime, strftime
@@ -25,9 +27,22 @@ def format_duration(seconds: float) -> str:
     return strftime("%H:%M:%S", gmtime(seconds))
 
 
-def get_next_pts_from_concatenated_file(file_path: Path, ffprobe_path: str) -> int | None:
-    if not file_path.exists() or file_path.stat().st_size == 0:
-        return None
+async def run_process(command: list[str]) -> bytes:
+    process = await asyncio.create_subprocess_exec(
+        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        stdout, stderr = await process.communicate()
+    except asyncio.CancelledError:
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        raise
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, stdout, stderr)
+    return stdout
+
+
+async def get_next_pts_from_concatenated_file(file_path: Path, ffprobe_path: str) -> int | None:
     try:
         command = [
             ffprobe_path,
@@ -39,8 +54,8 @@ def get_next_pts_from_concatenated_file(file_path: Path, ffprobe_path: str) -> i
             "default=nw=1:nk=1",
             str(file_path),
         ]
-        result = subprocess.run(command, check=True, capture_output=True, text=True)  # noqa: S603
-        return int(result.stdout.strip())
+        stdout = await run_process(command)
+        return int(stdout.decode().strip())
     except (subprocess.CalledProcessError, ValueError):
         log.FFPROBE.exception(f"ffprobe failed for {file_path.name}.")
         return None

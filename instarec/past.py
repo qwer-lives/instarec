@@ -16,7 +16,7 @@ async def check_url_exists(
     downloader: "StreamDownloader", url: str, timestamp: int, semaphore: asyncio.Semaphore
 ) -> int | None:
     async with semaphore:
-        for attempt in range(downloader.check_url_retries):
+        for attempt in range(downloader.options.check_url_retries):
             try:
                 async with downloader.session.head(url, timeout=3) as response:
                     if response.status == 200:
@@ -24,7 +24,7 @@ async def check_url_exists(
                     if 400 <= response.status < 500 and response.status != 429:
                         return None
             except (TimeoutError, aiohttp.ClientError, RuntimeError, asyncio.CancelledError):
-                if attempt == downloader.check_url_retries - 1:
+                if attempt == downloader.options.check_url_retries - 1:
                     return None
                 await asyncio.sleep(0.5)
     return None
@@ -32,14 +32,18 @@ async def check_url_exists(
 
 async def search_forwards_for_next_segment(downloader: "StreamDownloader", start_t: int) -> int | None:
     log.SEARCH.info(f"Searching for next segment from t={start_t}...")
-    semaphore = asyncio.Semaphore(downloader.max_search_requests)
+    options = downloader.options
+    semaphore = asyncio.Semaphore(options.max_search_requests)
     media_template = downloader.stream_info["video"]["media"]
 
     all_tasks = []
     try:
-        for i in range(0, downloader.end_stream_miss_threshold, downloader.search_chunk_size):
+        for i in range(0, options.end_stream_miss_threshold, options.search_chunk_size):
+            if downloader.stop_event.is_set():
+                log.SEARCH.info("Stop requested. Ending search.")
+                return None
             chunk_start = start_t + i
-            chunk_end = chunk_start + downloader.search_chunk_size
+            chunk_end = chunk_start + options.search_chunk_size
             log.SEARCH.debug(f"Searching in range t=[{chunk_start}, {chunk_end})...")
 
             chunk_tasks = [
@@ -64,7 +68,7 @@ async def search_forwards_for_next_segment(downloader: "StreamDownloader", start
         await asyncio.gather(*all_tasks, return_exceptions=True)
 
     log.SEARCH.warning(
-        f"Could not find any segment after searching {downloader.end_stream_miss_threshold} timestamps from {start_t}."
+        f"Could not find any segment after searching {options.end_stream_miss_threshold} timestamps from {start_t}."
     )
     return None
 
@@ -84,9 +88,16 @@ async def download_past_segments(downloader: "StreamDownloader"):
         log.PAST.error("Could not find any past segments. Aborting past download task.")
         return
 
-    progress_bar = ProgressBar("PAST STREAM", total=downloader.stream_info["initial_t"] - current_t)
+    progress_bar = ProgressBar(
+        "PAST STREAM",
+        total=downloader.stream_info["initial_t"] - current_t,
+        disable=not downloader.options.progress,
+    )
     try:
         while current_t is not None and current_t < downloader.stream_info["initial_t"]:
+            if downloader.stop_event.is_set():
+                log.PAST.info("Stop requested. Ending past downloads.")
+                break
             loop_start_time = asyncio.get_running_loop().time()
             downloader.total_expected_segments += 1
 
@@ -97,7 +108,9 @@ async def download_past_segments(downloader: "StreamDownloader"):
                 if downloader.first_segment_t is None or current_t < downloader.first_segment_t:
                     downloader.first_segment_t = current_t
 
-                next_t = get_next_pts_from_concatenated_file(downloader.video_past_path, downloader.ffprobe_path)
+                next_t = await get_next_pts_from_concatenated_file(
+                    downloader.video_past_path, downloader.options.ffprobe_path
+                )
                 if next_t is not None:
                     progress_bar.update(next_t - current_t)
                     current_t = next_t
@@ -115,9 +128,9 @@ async def download_past_segments(downloader: "StreamDownloader"):
                 if current_t:
                     progress_bar.update(current_t - old_t)
 
-            if downloader.past_segment_delay > 0:
+            if downloader.options.past_segment_delay > 0:
                 elapsed_time = asyncio.get_running_loop().time() - loop_start_time
-                wait_time = downloader.past_segment_delay - elapsed_time
+                wait_time = downloader.options.past_segment_delay - elapsed_time
                 if wait_time > 0:
                     await asyncio.sleep(wait_time)
     finally:

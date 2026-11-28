@@ -1,15 +1,18 @@
 import argparse
 import asyncio
+import contextlib
 import logging
+import signal
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from tqdm import tqdm
 
-from . import instagram, log
+from . import instagram, log, loss_check
 from .downloader import StreamDownloader
 from .interactive import interactive_stream_selection
+from .options import RecordOptions
 
 
 class TqdmStreamHandler(logging.StreamHandler):
@@ -36,6 +39,7 @@ def get_argument_parser() -> argparse.ArgumentParser:
         description="Download Instagram live streams.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    defaults = RecordOptions()
 
     try:
         app_version = version("instarec")
@@ -111,31 +115,37 @@ def get_argument_parser() -> argparse.ArgumentParser:
     net_group.add_argument(
         "--poll-interval",
         type=float,
-        default=2.0,
+        default=defaults.poll_interval,
         help="Seconds to wait between polling the manifest for live segments.",
     )
     net_group.add_argument(
         "--max-search-requests",
         type=int,
-        default=50,
+        default=defaults.max_search_requests,
         help="Maximum number of concurrent requests when searching for past segments.",
     )
     net_group.add_argument(
-        "--download-retries", type=int, default=5, help="Number of retries for a failed segment download."
+        "--download-retries",
+        type=int,
+        default=defaults.download_retries,
+        help="Number of retries for a failed segment download.",
     )
     net_group.add_argument(
         "--download-retry-delay",
         type=float,
-        default=1.0,
+        default=defaults.download_retry_delay,
         help="Initial delay in seconds between download retries (exponential backoff).",
     )
     net_group.add_argument(
-        "--check-url-retries", type=int, default=3, help="Number of retries for a failed URL check (HEAD request)."
+        "--check-url-retries",
+        type=int,
+        default=defaults.check_url_retries,
+        help="Number of retries for a failed URL check (HEAD request).",
     )
     net_group.add_argument(
         "--proxy",
         type=str,
-        default=None,
+        default=defaults.proxy,
         help="Proxy URL (e.g. http://user:pass@host:port or socks5://host:port).",
     )
 
@@ -146,25 +156,25 @@ def get_argument_parser() -> argparse.ArgumentParser:
     stream_group.add_argument(
         "--end-stream-miss-threshold",
         type=int,
-        default=30000,
+        default=defaults.end_stream_miss_threshold,
         help="Number of consecutive timestamps to search for a segment before assuming the past stream has ended.",
     )
     stream_group.add_argument(
         "--search-chunk-size",
         type=int,
-        default=500,
+        default=defaults.search_chunk_size,
         help="Number of segments to check for existence in a single batch when searching.",
     )
     stream_group.add_argument(
         "--live-end-timeout",
         type=float,
-        default=180.0,
+        default=defaults.live_end_timeout,
         help="Seconds to wait without a new live segment before assuming the stream has ended.",
     )
     stream_group.add_argument(
         "--past-segment-delay",
         type=float,
-        default=0.1,
+        default=defaults.past_segment_delay,
         help="Minimum time in seconds between the start of each past segment download.",
     )
 
@@ -172,8 +182,8 @@ def get_argument_parser() -> argparse.ArgumentParser:
     output_group.add_argument(
         "--keep-segments", action="store_true", help="Do not delete the temporary segments directory after finishing."
     )
-    output_group.add_argument("--ffmpeg-path", default="ffmpeg", help="Path to the ffmpeg executable.")
-    output_group.add_argument("--ffprobe-path", default="ffprobe", help="Path to the ffprobe executable.")
+    output_group.add_argument("--ffmpeg-path", default=defaults.ffmpeg_path, help="Path to the ffmpeg executable.")
+    output_group.add_argument("--ffprobe-path", default=defaults.ffprobe_path, help="Path to the ffprobe executable.")
 
     return parser
 
@@ -202,13 +212,8 @@ def configure_logging(args: argparse.Namespace):
         logging.getLogger("private_request").setLevel(logging.WARNING)
 
 
-async def main(args: argparse.Namespace) -> None:
-    downloader = StreamDownloader(
-        mpd_url=args.url_or_username,
-        output_path_str=args.output_path,
-        summary_file_path=args.summary_file,
-        summary_file_korean_path=args.summary_file_korean,
-        summary_json_path=args.summary_json,
+def record_options(args: argparse.Namespace) -> RecordOptions:
+    return RecordOptions(
         poll_interval=args.poll_interval,
         max_search_requests=args.max_search_requests,
         download_retries=args.download_retries,
@@ -225,8 +230,48 @@ async def main(args: argparse.Namespace) -> None:
         ffprobe_path=args.ffprobe_path,
         preferred_video_ids=args.video_quality,
         preferred_audio_ids=args.audio_quality,
+        progress=True,
     )
-    await downloader.run()
+
+
+def write_summaries(downloader: StreamDownloader, args: argparse.Namespace):
+    if args.summary_file:
+        loss_check.create_summary_file(downloader, Path(args.summary_file))
+    if args.summary_file_korean:
+        loss_check.create_korean_summary_file(downloader, Path(args.summary_file_korean))
+    if args.summary_json:
+        loss_check.create_json_summary(downloader, Path(args.summary_json))
+
+
+@contextlib.contextmanager
+def stop_on_interrupt(downloader: StreamDownloader):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+
+    def interrupt():
+        if downloader.stop_event.is_set():
+            log.MAIN.warning("Aborting download.")
+            task.cancel()
+        else:
+            log.MAIN.warning("Stopping download and merging what was recorded. Press Ctrl+C again to abort.")
+            downloader.stop()
+
+    signals = [signal.SIGINT, signal.SIGBREAK] if sys.platform == "win32" else [signal.SIGINT]
+    previous = {sig: signal.signal(sig, lambda *_: loop.call_soon_threadsafe(interrupt)) for sig in signals}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+async def main(args: argparse.Namespace) -> None:
+    downloader = StreamDownloader(args.url_or_username, args.output_path, record_options(args))
+    try:
+        with stop_on_interrupt(downloader):
+            await downloader.run()
+    finally:
+        await asyncio.to_thread(write_summaries, downloader, args)
 
 
 async def resolve_mpd_url(

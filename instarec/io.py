@@ -45,16 +45,17 @@ async def fetch_url_content(
     return None, None
 
 
-async def download_file(downloader: "StreamDownloader", url: str, path: Path, log: logging.LoggerAdapter) -> bool:
+async def download_file(
+    downloader: "StreamDownloader", url: str, path: Path, log: logging.LoggerAdapter
+) -> bytes | None:
     content, _ = await fetch_url_content(
-        downloader.session, url, downloader.download_retries, downloader.download_retry_delay, log
+        downloader.session, url, downloader.options.download_retries, downloader.options.download_retry_delay, log
     )
     if content:
         path.parent.mkdir(parents=True, exist_ok=True)
         async with aiofiles.open(path, "wb") as f:
             await f.write(content)
-        return True
-    return False
+    return content
 
 
 async def download_and_append_segment(
@@ -67,13 +68,10 @@ async def download_and_append_segment(
 ) -> bool:
     video_url = urljoin(downloader.base_url, downloader.stream_info["video"]["media"].replace("$Time$", str(timestamp)))
     audio_url = urljoin(downloader.base_url, downloader.stream_info["audio"]["media"].replace("$Time$", str(timestamp)))
+    retries, retry_delay = downloader.options.download_retries, downloader.options.download_retry_delay
     results = await asyncio.gather(
-        fetch_url_content(
-            downloader.session, video_url, downloader.download_retries, downloader.download_retry_delay, log
-        ),
-        fetch_url_content(
-            downloader.session, audio_url, downloader.download_retries, downloader.download_retry_delay, log
-        ),
+        fetch_url_content(downloader.session, video_url, retries, retry_delay, log),
+        fetch_url_content(downloader.session, audio_url, retries, retry_delay, log),
     )
 
     video_content, _ = results[0]
@@ -87,6 +85,7 @@ async def download_and_append_segment(
             await f_aud.write(audio_content)
         downloader.bytes_written[track] += len(video_content) + len(audio_content)
         downloader.segment_results[track].append((timestamp, True))
+        downloader.latest_video[track] = video_content
         return True
     log.warning(f"Failed to download one or both segments for t={timestamp}")
     downloader.segment_results[track].append((timestamp, False))

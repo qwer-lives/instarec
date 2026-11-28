@@ -1,8 +1,8 @@
 # AGENTS.md
 
-`instarec` is a CLI tool that downloads Instagram livestreams (DASH/MPD), recovering past segments and recording the live
-edge concurrently, then muxing everything with `ffmpeg` without re-encoding. See `README.md` for user-facing usage and
-CLI arguments.
+`instarec` is a CLI tool and Python library that downloads Instagram livestreams (DASH/MPD), recovering past segments
+and recording the live edge concurrently, then muxing everything with `ffmpeg` without re-encoding. See `README.md` for
+user-facing usage, CLI arguments and the library API.
 
 ## Git
 
@@ -39,35 +39,47 @@ patterns, and error handling rather than introducing new conventions:
   - `ERA`: **No commented-out code** — delete dead code instead of commenting it out.
   - `PTH`: Use `pathlib.Path` methods (`Path.open()`, `.exists()`, `.unlink()`) instead of `os.path` or builtin `open()`.
   - `ASYNC`: Never use blocking file I/O or `time.sleep` in `async def` functions; use `aiofiles`, `asyncio.sleep`, or
-    `asyncio.to_thread`.
+    `asyncio.to_thread`. The same goes for sync helpers called from them, which ruff can't see through: run
+    `ffprobe`/`ffmpeg` with `utils.run_process`, never `subprocess.run`, so concurrent recordings in one event loop don't
+    stall each other.
   - `S` (`flake8-bandit`): `subprocess.run` with dynamic args in `instarec/` requires `# noqa: S603` (`tests/**` ignores
     `S101`, `S607`, `PLW1510`).
   - `TRY301`: Raising and catching an exception inside the same `try` block is flagged; use a helper or restructure.
 - Modern type hints (`str | None`, `list[str]`, `dict[str, Any]`) on function signatures.
 - Log through the per-task loggers in `instarec/log.py` (`MAIN`, `INIT`, `API`, `MPD`, `PAST`, `SEARCH`, `LIVE_POLL`,
   `LIVE_DL`, `MERGE`, `SUMMARY`, `FFPROBE`) with f-strings; don't create ad-hoc loggers or use `print` (except in
-  `interactive.py`, which talks to the user directly).
+  `interactive.py`, which talks to the user directly). They log to the `instarec` logger (a `NullHandler` keeps library
+  use silent; the CLI configures the root logger) and prefix messages with the recording's `log_context`, which
+  `StreamDownloader.run()` sets in the `log.RECORDING` context variable so tasks and threads started inside inherit it.
 - Core download modules (`past.py`, `live.py`, `io.py`, `merger.py`, `loss_check.py`) are collections of plain functions
   that take `downloader: "StreamDownloader"` as their first argument, importing `StreamDownloader` only under
-  `if TYPE_CHECKING:` to avoid circular imports. Keep that pattern instead of adding methods or classes.
+  `if TYPE_CHECKING:` to avoid circular imports. Keep that pattern instead of adding methods or classes. Settings come
+  from `downloader.options` (`RecordOptions`).
+- The public API is what `instarec/__init__.py` exports (`StreamDownloader`, `RecordOptions`, `RecordingError` and its
+  subclasses). Keep the README's "Using instarec as a Library" section in sync with it.
 - Keep the `README.md` argument table in sync with `instarec/cli.py` when adding or changing CLI options.
 
 ## Structure
 
 ```
 instarec/
-  cli.py            Entry point (`instarec` script -> cli:main_entry): argparse, logging setup, MPD resolution, run
-  downloader.py     StreamDownloader: holds config + shared state, orchestrates the download tasks
+  __init__.py       Public API: StreamDownloader, RecordOptions, RecordingError classes
+  cli.py            Entry point (`instarec` script -> cli:main_entry): argparse, logging setup, MPD resolution, Ctrl+C
+                    handling, run, summary files
+  options.py        RecordOptions dataclass: recording settings, defaults shared with the CLI arguments
+  exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
+  downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
+                    preview
   mpd.py            Fetch/parse the MPD manifest (lxml), select video/audio representations
   past.py           Recover already-broadcast segments (before the first manifest's live edge)
   live.py           Poll the manifest for new segments and download them (producer/consumer via asyncio.Queue)
   io.py             HTTP fetch with retries/exponential backoff, download + append segment pairs
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
-  loss_check.py     Optional English/Korean summary files (duration, missing segments, loss %)
+  loss_check.py     JSON summary data and the optional summary files (duration, missing segments, loss %)
   interactive.py    Interactive quality selection prompt (-i)
-  progress_bar.py   tqdm wrapper styled to match log lines
-  utils.py          ffprobe helpers, formatting helpers
-  log.py            Named LoggerAdapters that tag records with a `task_name`
+  progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
+  utils.py          Async subprocess runner, ffprobe helpers, formatting helpers
+  log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`
   instagram/        Resolving a username / profile URL / user ID to an MPD URL
     __init__.py     get_client(): CookieClient if --cookies, else CredentialsClient (needs the `instagram` extra)
     client.py       InstagramClient ABC: user ID resolution (HTML scraping + web_profile_info fallback via curl_cffi), get_mpd()
@@ -90,7 +102,10 @@ tests/
    errors are logged and exit with status 1.
 3. With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation IDs,
    which override `--video-quality` / `--audio-quality`.
-4. Build a `StreamDownloader` from the args and run `asyncio.run(main(args))`.
+4. Build `RecordOptions` from the args (`record_options`) and run `asyncio.run(main(args))`: `main` creates the
+   `StreamDownloader`, installs `stop_on_interrupt` (the first SIGINT, or SIGBREAK on Windows, calls `stop()`; the second
+   cancels the task, aborting the merge), awaits `run()` and then writes the summary files in a thread
+   (`write_summaries`), also after an interrupt or error.
 
 ### 2. MPD resolution (`instagram.InstagramClient.get_mpd`)
 
@@ -111,33 +126,36 @@ otherwise raise `UserNotLiveError`.
 
 ### 3. Download (`StreamDownloader.run`)
 
-All download state lives on the `StreamDownloader` instance (`session`, `stream_info`, `live_download_queue`,
-`first_segment_t`, `total_expected_segments`, `missing_segment_timestamps`), and the task modules read/mutate it. HTTP
-requests during downloading use `aiohttp.ClientSession` (with `aiohttp_socks.ProxyConnector` when `--proxy` is set).
+All download state lives on the `StreamDownloader` instance (`options`, `session`, `stream_info`,
+`live_download_queue`, `stop_event`, `first_segment_t`, `total_expected_segments`, `missing_segment_timestamps`,
+`video_init` / `latest_video` for `preview()`), and the task modules read/mutate it. HTTP requests during downloading
+use `aiohttp.ClientSession` (with `aiohttp_socks.ProxyConnector` when `--proxy` is set). `stop()` sets `stop_event`
+through `call_soon_threadsafe`, so it works from any thread.
 
 1. Create `<output_stem>_segments/` next to the output file.
 2. `_fetch_initial_mpd`: parse the manifest, pick video/audio representations (preferred IDs in order, else highest
    bandwidth), and record `initial_t` (last segment timestamp = boundary between past and live) and
-   `publish_frame_time`.
+   `publish_frame_time`. Raises `ManifestError` if the manifest can't be fetched or parsed.
 3. `_download_init_segments`: download the video/audio fMP4 initialization segments (`ftyp`+`moov`) into
    `video_past.tmp` / `audio_past.tmp` (always written to `*_past.tmp`, even when `--no-past` is set, so concatenating
-   `*_past.tmp` + `*_live.tmp` always starts with the init header).
+   `*_past.tmp` + `*_live.tmp` always starts with the init header). Raises `InitSegmentError` if either fails. The
+   video init is kept in memory for `preview()`, which appends the latest live (else past) video segment.
 4. Run concurrently with `asyncio.gather`:
-   - `live.poll_live_manifest`: every `--poll-interval`, fetch the MPD and queue any new segment timestamps
-     `>= initial_t`. Always processes remaining segments in the manifest before stopping (pushing `None`) on the
-     `x-fb-video-broadcast-ended` header or after `--live-end-timeout` seconds without new segments (once at least one
-     live segment has been seen).
+   - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD and queue any new
+     segment timestamps `>= initial_t`. Always processes remaining segments in the manifest before stopping (pushing
+     `None`) on the `x-fb-video-broadcast-ended` header or after `--live-end-timeout` seconds without new segments (once
+     at least one live segment has been seen). On `stop()` it pushes `None` right away.
    - `live.process_live_downloads`: consume the queue, appending media segments (`moof`+`mdat`) to `video_live.tmp` /
      `audio_live.tmp`.
    - `past.download_past_segments` (unless `--no-past`): start at `publishFrameTime` (or forward search from 0), append
      each segment to `*_past.tmp`, and get the next timestamp from `ffprobe`'s `stream=duration_ts` on the concatenated
      `video_past.tmp`. On a missing segment or `ffprobe` failure, `search_forwards_for_next_segment` fires concurrent
      `HEAD` requests (bounded by `--max-search-requests`) in batches of `--search-chunk-size` up to
-     `--end-stream-miss-threshold`.
-5. `finally` (also runs on Ctrl+C or errors): `merger.finalize_video` concatenates `*_past.tmp` + `*_live.tmp` into
-   `video_full.mp4` / `audio_full.mp4`, muxes them with `ffmpeg -c copy` (adding `-movflags +faststart` for `.mp4`), and
-   removes the segments dir unless `--keep-segments`. Then optional English/Korean summary files (`loss_check.py`) are
-   written.
+     `--end-stream-miss-threshold`. Both loops check `stop_event` between segments / batches.
+5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` concatenates `*_past.tmp` +
+   `*_live.tmp` into `video_full.mp4` / `audio_full.mp4` in a thread, muxes them with `ffmpeg -c copy` through
+   `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the segments dir
+   unless `--keep-segments`. `run()` then returns `summary()`, the `--summary-json` data (`loss_check.json_summary`).
 
 Segment URLs are built by substituting `$Time$` in the representation's `SegmentTemplate@media` and joining onto the
 MPD's base URL. A segment pair counts as successful only if both video and audio download.

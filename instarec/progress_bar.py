@@ -4,14 +4,14 @@ from tqdm.asyncio import tqdm
 
 
 class ProgressBar:
-    def __init__(self, stream_name: str, total: int | None = None):
+    def __init__(self, stream_name: str, total: int | None = None, disable: bool = False):
         self.stream_name = stream_name
         bar_format = (
             "{desc}: [{elapsed}<{remaining}, {rate_fmt}] {n_fmt}/{total_fmt} {bar} {percentage:3.0f}%"
             if total is not None
             else "{desc}: [{elapsed}, {rate_fmt}] {n_fmt} {bar}"
         )
-        self._pbar = tqdm(total=total, unit="ts", bar_format=bar_format, dynamic_ncols=True)
+        self._pbar = tqdm(total=total, unit="ts", bar_format=bar_format, dynamic_ncols=True, disable=disable)
         self._update_description()
 
     def _update_description(self):

@@ -10,6 +10,7 @@
 -   **Segment Loss Detection**: Can generate a summary file detailing any missing segments from the download.
 -   **Flexible Usage**: Use either a direct `.mpd` manifest URL or an Instagram username to start a download.
 -   **Customizable**: Offers a wide range of command-line arguments to tailor the downloading process.
+-   **Python API**: Record livestreams from your own code with `StreamDownloader`.
 
 ## Installation
 
@@ -140,4 +141,35 @@ This method uses session cookies exported from your browser and does not require
 | `--keep-segments`        |       | Do not delete the temporary segments directory after finishing.                               |
 | `--ffmpeg-path`          |       | Path to the `ffmpeg` executable.                                                              |
 | `--ffprobe-path`         |       | Path to the `ffprobe` executable.                                                             |
+
+### Stopping a Recording
+
+Press `Ctrl+C` (or `Ctrl+Break` on Windows) to stop a recording early: `instarec` stops downloading, merges what it has recorded into the output file and writes the summary files. Press it again to abort without merging; the downloaded segments are kept in the `<output>_segments` directory.
+
+## Using instarec as a Library
+
+`StreamDownloader` records a livestream from its `.mpd` URL the same way the command line does, and `RecordOptions` holds the same settings as the command-line arguments, with the same defaults.
+
+```python
+import asyncio
+
+from instarec import RecordOptions, StreamDownloader
+
+
+async def main():
+    downloader = StreamDownloader(mpd_url, "my_video.mkv", RecordOptions(no_past=True), log_context="my_stream")
+    recording = asyncio.create_task(downloader.run())
+    await asyncio.sleep(60)
+    downloader.stop()
+    summary = await recording
+
+
+asyncio.run(main())
 ```
+
+-   **`run()`** records until the livestream ends or `stop()` is called, merges the output file and returns the same data as `--summary-json`. It raises `ManifestError` or `InitSegmentError` (both `RecordingError`) when the recording cannot start.
+-   **`stop()`** ends the recording like `Ctrl+C` does. It can be called from any thread.
+-   **`summary()`** returns the `--summary-json` data at any time during the recording.
+-   **`preview()`** returns the initialization segment followed by the latest video segment: a small MP4 that can be decoded for a thumbnail, or `None` before the first segment.
+-   **Logging**: messages go to the `instarec` logger. With `log_context` set, each message is prefixed with `[log_context]` and its record carries it as the `recording` attribute.
+-   **Progress bars** are only shown with `RecordOptions(progress=True)`.

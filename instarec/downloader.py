@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import time
 from pathlib import Path
 from typing import Any
@@ -8,57 +9,24 @@ import aiohttp
 from aiohttp_socks import ProxyConnector
 
 from . import io, live, log, loss_check, merger, mpd, past
+from .exceptions import InitSegmentError, ManifestError
+from .options import RecordOptions
 
 
 class StreamDownloader:
     def __init__(
         self,
         mpd_url: str,
-        output_path_str: str,
-        summary_file_path: str,
-        summary_file_korean_path: str | None,
-        summary_json_path: str | None,
-        poll_interval: float,
-        max_search_requests: int,
-        download_retries: int,
-        download_retry_delay: float,
-        check_url_retries: int,
-        proxy: str | None,
-        end_stream_miss_threshold: int,
-        search_chunk_size: int,
-        live_end_timeout: float,
-        no_past: bool,
-        past_segment_delay: float,
-        keep_segments: bool,
-        ffmpeg_path: str,
-        ffprobe_path: str,
-        preferred_video_ids: list[str] | None,
-        preferred_audio_ids: list[str] | None,
+        output_path: str | Path,
+        options: RecordOptions | None = None,
+        log_context: str | None = None,
     ):
         self.mpd_url = mpd_url
         self.base_url = mpd_url.rsplit("/", 1)[0] + "/"
-        self.output_path = Path(output_path_str)
+        self.output_path = Path(output_path)
         self.segments_dir = self.output_path.with_name(self.output_path.stem + "_segments")
-        self.summary_file_path = Path(summary_file_path) if summary_file_path else None
-        self.summary_file_korean_path = Path(summary_file_korean_path) if summary_file_korean_path else None
-        self.summary_json_path = Path(summary_json_path) if summary_json_path else None
-
-        self.poll_interval = poll_interval
-        self.max_search_requests = max_search_requests
-        self.download_retries = download_retries
-        self.download_retry_delay = download_retry_delay
-        self.check_url_retries = check_url_retries
-        self.proxy = proxy
-        self.end_stream_miss_threshold = end_stream_miss_threshold
-        self.search_chunk_size = search_chunk_size
-        self.live_end_timeout = live_end_timeout
-        self.no_past = no_past
-        self.past_segment_delay = past_segment_delay
-        self.keep_segments = keep_segments
-        self.ffmpeg_path = ffmpeg_path
-        self.ffprobe_path = ffprobe_path
-        self.preferred_video_ids = preferred_video_ids
-        self.preferred_audio_ids = preferred_audio_ids
+        self.options = options or RecordOptions()
+        self.log_context = log_context
 
         self.video_past_path = self.segments_dir / "video_past.tmp"
         self.audio_past_path = self.segments_dir / "audio_past.tmp"
@@ -68,23 +36,58 @@ class StreamDownloader:
         self.session: aiohttp.ClientSession | None = None
         self.stream_info: dict[str, Any] = {}
         self.live_download_queue: asyncio.Queue[int | None] = asyncio.Queue()
+        self.stop_event = asyncio.Event()
         self.first_segment_t: int | None = None
         self.total_expected_segments: int = 0
         self.missing_segment_timestamps: set[int] = set()
         self.segment_results: dict[str, list[tuple[int, bool]]] = {"past": [], "live": []}
         self.bytes_written: dict[str, int] = {"past": 0, "live": 0}
         self.started_at = time.time()
+        self.ended_at: float | None = None
         self.merge_result: dict[str, Any] = {}
+        self.video_init: bytes | None = None
+        self.latest_video: dict[str, bytes] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
 
-    async def run(self):
+    async def run(self) -> dict[str, Any]:
+        """Record until the stream ends or stop() is called, merge the output file and return summary()."""
+        self._loop = asyncio.get_running_loop()
+        token = log.RECORDING.set(self.log_context)
+        try:
+            await self._download()
+        finally:
+            self.ended_at = time.time()
+            log.RECORDING.reset(token)
+        return self.summary()
+
+    def stop(self) -> None:
+        """Stop downloading and merge what was recorded. Safe to call from any thread."""
+        if self._loop is None:
+            self.stop_event.set()
+            return
+        with contextlib.suppress(RuntimeError):
+            self._loop.call_soon_threadsafe(self.stop_event.set)
+
+    def summary(self) -> dict[str, Any]:
+        """The --summary-json data: representations, per-track segments and bytes, merge result."""
+        return loss_check.json_summary(self)
+
+    def preview(self) -> bytes | None:
+        """The video init segment followed by the latest video segment, a small decodable MP4."""
+        segment = self.latest_video.get("live") or self.latest_video.get("past")
+        if self.video_init and segment:
+            return self.video_init + segment
+        return None
+
+    async def _download(self):
         self.segments_dir.mkdir(parents=True, exist_ok=True)
         log.MAIN.debug(f"Temporary files will be stored in: {self.segments_dir}")
         log.MAIN.debug(f"Final output file will be: {self.output_path}")
 
         connector = None
-        if self.proxy:
-            connector = ProxyConnector.from_url(self.proxy)
-            log.MAIN.debug(f"aiohttp proxy set: {self.proxy}")
+        if self.options.proxy:
+            connector = ProxyConnector.from_url(self.options.proxy)
+            log.MAIN.debug(f"aiohttp proxy set: {self.options.proxy}")
 
         async with aiohttp.ClientSession(connector=connector) as session:
             self.session = session
@@ -96,44 +99,34 @@ class StreamDownloader:
                     live.poll_live_manifest(self),
                     live.process_live_downloads(self),
                 ]
-                if not self.no_past:
+                if not self.options.no_past:
                     tasks.append(past.download_past_segments(self))
 
                 await asyncio.gather(*tasks)
 
             finally:
                 log.MAIN.info("Download tasks finished. Proceeding to finalize video.")
-                merger.finalize_video(self)
-                if self.summary_file_path:
-                    loss_check.create_summary_file(self)
-                if self.summary_file_korean_path:
-                    loss_check.create_korean_summary_file(self)
-                if self.summary_json_path:
-                    loss_check.create_json_summary(self)
-
-    def _raise_value_error(self, msg: str) -> None:
-        raise ValueError(msg)
+                await merger.finalize_video(self)
 
     async def _fetch_initial_mpd(self):
         log.INIT.debug("Fetching initial MPD manifest...")
+        root, _ = await mpd.fetch_and_parse_mpd(
+            self.session, self.mpd_url, self.options.download_retries, self.options.download_retry_delay
+        )
+        if root is None:
+            raise ManifestError("Could not fetch or parse initial manifest.")
         try:
-            root, _ = await mpd.fetch_and_parse_mpd(
-                self.session, self.mpd_url, self.download_retries, self.download_retry_delay
+            self.stream_info = mpd.parse_initial_stream_info(
+                root, self.options.preferred_video_ids, self.options.preferred_audio_ids
             )
-            if root is None:
-                self._raise_value_error("Could not fetch or parse initial manifest.")
+        except ValueError as e:
+            raise ManifestError(f"Could not parse initial manifest: {e}") from e
 
-            self.stream_info = mpd.parse_initial_stream_info(root, self.preferred_video_ids, self.preferred_audio_ids)
-
-            log.INIT.debug(f"Successfully parsed MPD. Current segment t={self.stream_info['initial_t']}.")
-
-        except (aiohttp.ClientError, ValueError):
-            log.INIT.exception("Could not fetch or parse initial manifest.")
-            raise
+        log.INIT.debug(f"Successfully parsed MPD. Current segment t={self.stream_info['initial_t']}.")
 
     async def _download_init_segments(self):
         log.INIT.info("Downloading initialization segments...")
-        downloads = await asyncio.gather(
+        self.video_init, audio_init = await asyncio.gather(
             io.download_file(
                 self, urljoin(self.base_url, self.stream_info["video"]["init"]), self.video_past_path, log.INIT
             ),
@@ -141,5 +134,5 @@ class StreamDownloader:
                 self, urljoin(self.base_url, self.stream_info["audio"]["init"]), self.audio_past_path, log.INIT
             ),
         )
-        if not all(downloads):
-            raise RuntimeError("Failed to download one or more initialization segments. Cannot proceed.")
+        if not (self.video_init and audio_init):
+            raise InitSegmentError("Failed to download one or more initialization segments. Cannot proceed.")

@@ -1,5 +1,4 @@
 import json
-import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -49,7 +48,7 @@ def _generate_summary_content(downloader: "StreamDownloader", lang: str) -> list
     duration_str = "00:00:00"
     duration_seconds = 0.0
     if downloader.output_path.exists():
-        d = utils.get_video_duration(downloader.output_path, downloader.ffprobe_path)
+        d = utils.get_video_duration(downloader.output_path, downloader.options.ffprobe_path)
         if d:
             duration_seconds = d
             duration_str = utils.format_duration(duration_seconds)
@@ -76,16 +75,16 @@ def _generate_summary_content(downloader: "StreamDownloader", lang: str) -> list
     return content
 
 
-def create_summary_file(downloader: "StreamDownloader"):
-    log.SUMMARY.info(f"Generating summary file at: {downloader.summary_file_path}")
+def create_summary_file(downloader: "StreamDownloader", path: Path):
+    log.SUMMARY.info(f"Generating summary file at: {path}")
     content = _generate_summary_content(downloader, "en")
-    _write_summary(downloader.summary_file_path, content)
+    _write_summary(path, content)
 
 
-def create_korean_summary_file(downloader: "StreamDownloader"):
-    log.SUMMARY.info(f"Generating Korean summary file at: {downloader.summary_file_korean_path}")
+def create_korean_summary_file(downloader: "StreamDownloader", path: Path):
+    log.SUMMARY.info(f"Generating Korean summary file at: {path}")
     content = _generate_summary_content(downloader, "ko")
-    _write_summary(downloader.summary_file_korean_path, content)
+    _write_summary(path, content)
 
 
 def _track_summary(name: str, results: list[tuple[int, bool]], bytes_written: int) -> dict:
@@ -108,13 +107,12 @@ def _track_summary(name: str, results: list[tuple[int, bool]], bytes_written: in
     }
 
 
-def create_json_summary(downloader: "StreamDownloader"):
-    log.SUMMARY.info(f"Generating JSON summary file at: {downloader.summary_json_path}")
-    summary = {
+def json_summary(downloader: "StreamDownloader") -> dict:
+    return {
         "version": 1,
         "output": downloader.output_path.name,
         "started_at": downloader.started_at,
-        "ended_at": time.time(),
+        "ended_at": downloader.ended_at,
         "representations": {
             kind: downloader.stream_info.get(kind, {}).get("attributes", {}) for kind in ("video", "audio")
         },
@@ -124,4 +122,8 @@ def create_json_summary(downloader: "StreamDownloader"):
         ],
         "merge": downloader.merge_result,
     }
-    _write_summary(downloader.summary_json_path, [json.dumps(summary, ensure_ascii=False, indent=1)])
+
+
+def create_json_summary(downloader: "StreamDownloader", path: Path):
+    log.SUMMARY.info(f"Generating JSON summary file at: {path}")
+    _write_summary(path, [json.dumps(json_summary(downloader), ensure_ascii=False, indent=1)])
