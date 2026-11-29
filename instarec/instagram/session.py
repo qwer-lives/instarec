@@ -10,6 +10,7 @@ from aiograpi import Client
 from aiograpi.exceptions import ChallengeRequired, ClientLoginRequired, LoginRequired, TwoFactorRequired
 
 from .. import log
+from ..proxy import normalize_proxy_url
 from .exceptions import AuthError
 
 T = TypeVar("T")
@@ -62,7 +63,7 @@ class InstagramSession:
     def __init__(self, credentials: Credentials, session_path: str | Path, proxy: str | None = None):
         self.credentials = credentials
         self.session_path = Path(session_path)
-        self.proxy = proxy
+        self.proxy = normalize_proxy_url(proxy)
         self.client: Client | None = None
         self.last_error: str | None = None
         self.challenge = False

@@ -266,6 +266,7 @@ def configure_logging(args: argparse.Namespace):
         handler.addFilter(task_filter)
 
     logging.basicConfig(level=log_level, format=log.FORMAT, handlers=log_handlers)
+    logging.getLogger("httpcore").setLevel(logging.INFO)
 
     if not args.verbose:
         for name in ("aiograpi", "httpx", "private_request", "public_request", "graphql_request"):

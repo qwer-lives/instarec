@@ -7,11 +7,11 @@ from typing import Any
 from urllib.parse import urljoin
 
 import aiohttp
-from aiohttp_socks import ProxyConnector
 
 from . import io, live, log, merger, mpd, past
 from .exceptions import InitSegmentError, ManifestError
 from .options import RecordOptions
+from .proxy import proxy_connector, redact_proxy_url
 
 
 def _track_summary(name: str, results: list[tuple[int, bool]], bytes_written: int) -> dict:
@@ -121,8 +121,8 @@ class StreamDownloader:
 
         connector = None
         if self.options.proxy:
-            connector = ProxyConnector.from_url(self.options.proxy)
-            log.MAIN.debug(f"aiohttp proxy set: {self.options.proxy}")
+            connector = proxy_connector(self.options.proxy)
+            log.MAIN.debug(f"aiohttp proxy set: {redact_proxy_url(self.options.proxy)}")
 
         async with aiohttp.ClientSession(connector=connector) as session:
             self.session = session

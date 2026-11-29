@@ -24,6 +24,7 @@ dependencies = [
     "platformdirs",
     "curl_cffi",
     "aiograpi>=2.1.22",
+    "httpx[socks]>=0.28.1",
 ]
 
 [dependency-groups]

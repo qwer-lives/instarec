@@ -1,6 +1,8 @@
+import logging
+
 import pytest
 
-from instarec.cli import parse_args, record_options
+from instarec.cli import configure_logging, parse_args, record_options
 
 
 def test_bare_form_implies_record():
@@ -57,3 +59,14 @@ def test_invalid_combinations(argv):
     with pytest.raises(SystemExit) as error:
         parse_args(argv)
     assert error.value.code == 2
+
+
+def test_verbose_logging_keeps_httpcore_traces_out():
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    try:
+        configure_logging(parse_args(["-v", "alice", "out.mkv"]))
+        assert logging.getLogger("httpcore").getEffectiveLevel() == logging.INFO
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)

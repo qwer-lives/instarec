@@ -81,6 +81,8 @@ instarec/
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
   interactive.py    Interactive quality selection prompt (-i)
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
+  proxy.py          normalize_proxy_url() (adds http:// and default ports: aiograpi's push transport needs one),
+                    redact_proxy_url() for logs, proxy_connector() (aiohttp; socks5h/socks4a resolve on the proxy)
   utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth(), segments_line()
   log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`;
                     FORMAT (the CLI's log line format)
@@ -105,6 +107,7 @@ tests/
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
   test_watcher.py   Broadcast parsing, live push handling, the first-connection live check, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
+  test_proxy.py     Proxy URL normalization (default ports), redaction, aiohttp connector parsing, aiograpi + SOCKS
   test_past.py      Past recovery's start at publishFrameTime (fake network calls)
   test_io.py        on_preview fires once per preview_wanted with init + segment; a failing callback is contained
   test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
@@ -174,7 +177,8 @@ otherwise raise `UserNotLiveError`.
 All download state lives on the `StreamDownloader` instance (`options`, `session`, `stream_info`,
 `live_download_queue`, `stop_event`, `segment_results`, `bytes_written`,
 `video_init` / `latest_video` for `preview()`), and the task modules read/mutate it. HTTP requests during downloading
-use `aiohttp.ClientSession` (with `aiohttp_socks.ProxyConnector` when `--proxy` is set). `stop()` sets `stop_event`
+use `aiohttp.ClientSession` (with `proxy.proxy_connector()` when `--proxy` is set; never log a proxy URL without
+`redact_proxy_url()`). `stop()` sets `stop_event`
 through `call_soon_threadsafe`, so it works from any thread.
 
 1. Create `<output_stem>_segments/` next to the output file.
