@@ -13,7 +13,6 @@ CONNECTOR_SCHEMES = {
 
 
 def normalize_proxy_url(url: str | None) -> str | None:
-    """Add the scheme (http) and default port a curl-style proxy URL may leave out, e.g. `socks5h://host`."""
     if not url:
         return None
     if "://" not in url:
@@ -31,7 +30,6 @@ def normalize_proxy_url(url: str | None) -> str | None:
 
 
 def redact_proxy_url(url: str | None) -> str | None:
-    """The proxy URL with any `user:password@` replaced by `***@`."""
     if not url:
         return url
     scheme, sep, rest = url.partition("://")
@@ -42,7 +40,6 @@ def redact_proxy_url(url: str | None) -> str | None:
 
 
 def proxy_connector(url: str) -> ProxyConnector:
-    """aiohttp connector for a proxy URL; socks5h / socks4a resolve host names on the proxy."""
     parts = urlsplit(normalize_proxy_url(url))
     if parts.scheme not in CONNECTOR_SCHEMES:
         raise ValueError(f"Unsupported proxy scheme for downloads: {parts.scheme}")

@@ -43,8 +43,6 @@ class StreamDownloader:
         log_context: str | None = None,
         on_preview: Callable[[bytes], None] | None = None,
     ):
-        """While `preview_wanted` is set, the next video segment written clears it and calls `on_preview(preview())`, in
-        the recording's event loop thread; keep the callback quick (e.g. hand the bytes to another thread)."""
         self.mpd_url = mpd_url
         self.base_url = mpd_url.rsplit("/", 1)[0] + "/"
         self.output_path = Path(output_path)
@@ -73,7 +71,6 @@ class StreamDownloader:
         self._loop: asyncio.AbstractEventLoop | None = None
 
     async def run(self) -> dict[str, Any]:
-        """Record until the stream ends or stop() is called, merge the output file and return summary()."""
         self._loop = asyncio.get_running_loop()
         token = log.RECORDING.set(self.log_context)
         try:
@@ -84,7 +81,6 @@ class StreamDownloader:
         return self.summary()
 
     def stop(self) -> None:
-        """Stop downloading and merge what was recorded. Safe to call from any thread."""
         if self._loop is None:
             self.stop_event.set()
             return
@@ -92,7 +88,6 @@ class StreamDownloader:
             self._loop.call_soon_threadsafe(self.stop_event.set)
 
     def summary(self) -> dict[str, Any]:
-        """Representations, per-track segments (with missing ranges) and bytes, and the merge result."""
         return {
             "version": 1,
             "output": self.output_path.name,
@@ -108,7 +103,6 @@ class StreamDownloader:
         }
 
     def preview(self) -> bytes | None:
-        """The video init segment followed by the latest video segment, a small decodable MP4."""
         segment = self.latest_video.get("live") or self.latest_video.get("past")
         if self.video_init and segment:
             return self.video_init + segment

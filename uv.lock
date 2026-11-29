@@ -8,7 +8,7 @@ resolution-markers = [
 
 [[package]]
 name = "aiograpi"
-version = "2.1.22"
+version = "2.1.23"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "curl-cffi" },
@@ -20,9 +20,9 @@ dependencies = [
     { name = "pysocks" },
     { name = "zstandard" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/0d/a5/6fc678178cde887962b33279e7513ec5afc76e1b261305bc2bbf70494295/aiograpi-2.1.22.tar.gz", hash = "sha256:c395971fd82eadd13a50efd91350f3db552688ff8183854ce47efe61106fd6a4", size = 281871, upload-time = "2026-11-26T09:01:26.516Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f1/cf/f9d7b7dececdc8511d8a674879b76c2d04beb9f6f83ea33c244c4a5872b8/aiograpi-2.1.23.tar.gz", hash = "sha256:302188fc638e779e4adf6fbe154bf0a27d88a44c6966a7a885c69989c492611b", size = 281893, upload-time = "2026-11-29T09:31:44.269Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/f5/7c8205b025a0879bf367d4139ffe7a2fd9831be3d7f2c9b5df18e1a0d19b/aiograpi-2.1.22-py3-none-any.whl", hash = "sha256:630e8a1d001eb56c7da9c60f6c720ee45a5bb1a746816c00808d3fd61bdb3d98", size = 301661, upload-time = "2026-11-26T09:01:25.087Z" },
+    { url = "https://files.pythonhosted.org/packages/60/99/b23bdccf8953741319ec3e748094d2947f82397834235a2ee719ad64bb40/aiograpi-2.1.23-py3-none-any.whl", hash = "sha256:f84513e2dd6e08a4cc2ac75aba6c0f88261d37c093e76d916457e3e298a959e3", size = 301662, upload-time = "2026-11-29T09:31:42.393Z" },
 ]
 
 [[package]]
@@ -596,7 +596,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aiograpi", specifier = ">=2.1.22" },
+    { name = "aiograpi", specifier = ">=2.1.23" },
     { name = "aiohttp" },
     { name = "aiohttp-socks" },
     { name = "curl-cffi" },

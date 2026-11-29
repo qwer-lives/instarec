@@ -56,6 +56,10 @@ async def download_file(
     return content
 
 
+def segment_url(downloader: "StreamDownloader", kind: str, timestamp: int) -> str:
+    return urljoin(downloader.base_url, downloader.stream_info[kind]["media"].replace("$Time$", str(timestamp)))
+
+
 def _append_pair(video_path: Path, video: bytes, audio_path: Path, audio: bytes) -> None:
     for path, data in ((video_path, video), (audio_path, audio)):
         with path.open("ab") as f:
@@ -77,18 +81,11 @@ async def download_and_append_segment(
     audio_path: Path,
     log: logging.LoggerAdapter,
 ) -> bytes | None:
-    """Download and append the video/audio pair at `timestamp`; returns the video segment, or None if either failed."""
-    video_url = urljoin(downloader.base_url, downloader.stream_info["video"]["media"].replace("$Time$", str(timestamp)))
-    audio_url = urljoin(downloader.base_url, downloader.stream_info["audio"]["media"].replace("$Time$", str(timestamp)))
     retries, retry_delay = downloader.options.download_retries, downloader.options.download_retry_delay
-    results = await asyncio.gather(
-        fetch_url_content(downloader.session, video_url, retries, retry_delay, log),
-        fetch_url_content(downloader.session, audio_url, retries, retry_delay, log),
+    (video_content, _), (audio_content, _) = await asyncio.gather(
+        fetch_url_content(downloader.session, segment_url(downloader, "video", timestamp), retries, retry_delay, log),
+        fetch_url_content(downloader.session, segment_url(downloader, "audio", timestamp), retries, retry_delay, log),
     )
-
-    video_content, _ = results[0]
-    audio_content, _ = results[1]
-
     if video_content and audio_content:
         log.debug(f"Downloaded segment pair for t={timestamp}")
         await asyncio.to_thread(_append_pair, video_path, video_content, audio_path, audio_content)

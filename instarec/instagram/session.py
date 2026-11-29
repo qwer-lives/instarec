@@ -39,18 +39,15 @@ class Credentials:
 
 def load_credentials(path: Path) -> Credentials:
     if not path.exists():
-        log.API.critical(f"Credentials file not found at: {path}")
         raise FileNotFoundError(
             f"Credentials file not found at: {path}\n"
             "Please create a 'credentials.json' file with 'username', 'password', and optional 'totp_seed'."
         )
     try:
-        with path.open("r", encoding="utf-8") as f:
-            creds = json.load(f)
+        creds = json.loads(path.read_text(encoding="utf-8"))
         username = str(creds["username"]).strip()
         password = str(creds["password"])
     except (json.JSONDecodeError, KeyError) as e:
-        log.API.critical(f"Error reading credentials file: {e}")
         raise AuthError(f"Invalid credentials file: {e}") from e
 
     raw_totp = creds.get("totp_seed") or creds.get("totp") or creds.get("2fa_seed")
@@ -58,8 +55,6 @@ def load_credentials(path: Path) -> Credentials:
 
 
 class InstagramSession:
-    """A logged-in aiograpi client, cached in a session file that keeps the device identity across re-logins."""
-
     def __init__(self, credentials: Credentials, session_path: str | Path, proxy: str | None = None):
         self.credentials = credentials
         self.session_path = Path(session_path)
@@ -71,7 +66,6 @@ class InstagramSession:
 
     @staticmethod
     def clear_auth(session_path: str | Path) -> None:
-        """Drop the login from a session file but keep the device identity (UUIDs, device settings)."""
         path = Path(session_path)
         if not path.exists():
             return
@@ -96,7 +90,6 @@ class InstagramSession:
             return self.client
 
     async def request(self, call: Callable[[Client], Awaitable[T]]) -> T:
-        """`await call(client)`, logging in again once if the session turns out to be expired."""
         client = await self.get_client()
         try:
             return await call(client)
@@ -112,7 +105,6 @@ class InstagramSession:
         return await self.request(lambda client: client.private_request(endpoint, **kwargs))
 
     async def invalidate(self, client: Client | None = None) -> None:
-        """Forget the login (keeping the device identity) so the next request logs in again."""
         async with self._lock:
             if client is not None and client is not self.client:
                 return
@@ -158,7 +150,6 @@ class InstagramSession:
             log.API.info(f"Logging in as {username}...")
         try:
             verification_code = client.totp_generate_code(totp_seed) if totp_seed else ""
-            # With a saved session, login() only checks it (account_info) and logs in again if it has expired.
             await client.login(username, password, verification_code=verification_code)
         except TwoFactorRequired as e:
             self.last_error = "two-factor authentication required"
@@ -195,7 +186,6 @@ class InstagramSession:
         return client
 
     def _forget_login(self, client: Client, keep_session: bool = False) -> None:
-        """Save the failed client's device identity; keep its session only if a challenge came after it was issued."""
         self._save_settings(client)
         if not (keep_session and client.authorization_data):
             self.clear_auth(self.session_path)

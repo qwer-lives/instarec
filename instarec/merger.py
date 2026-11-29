@@ -21,7 +21,6 @@ def _parse_progress(output: str) -> dict[str, int | float]:
 
 
 def _concat_input(*parts: Path) -> str | None:
-    """An ffmpeg `concat:` input that reads the non-empty parts back to back, or None if there are none."""
     paths = [str(part.resolve()) for part in parts if part.exists() and part.stat().st_size]
     return "concat:" + "|".join(paths) if paths else None
 

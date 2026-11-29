@@ -22,9 +22,7 @@ class InstagramClient(ABC):
         return False
 
     def get_headers(self) -> dict[str, str]:
-        headers = dict(BASE_HEADERS)
-        headers.update(self.headers)
-        return headers
+        return {**BASE_HEADERS, **self.headers}
 
     def get_cookies(self) -> dict[str, str]:
         return dict(self.cookies)
@@ -48,7 +46,6 @@ class InstagramClient(ABC):
         pass
 
     async def user_id_of(self, identifier: str) -> str:
-        """The numeric user ID of a username, `@username`, profile URL or user ID."""
         clean_id = normalize_identifier(identifier)
         if clean_id.isdigit():
             return clean_id

@@ -35,7 +35,7 @@ via `uv run`.
 **Follow the existing code style.** Match the surrounding code's naming, structure, comment density (sparse), logging
 patterns, and error handling rather than introducing new conventions:
 
-- Formatting and linting are configured in `ruff.toml`: 120-char lines, double quotes, `target-version = "py310"`, and a
+- Formatting and linting are configured in `ruff.toml`: 120-char lines, double quotes, `target-version = "py311"`, and a
   strict rule set (`__init__.py` is excluded). Key rules to keep in mind:
   - `ERA`: **No commented-out code** — delete dead code instead of commenting it out.
   - `PTH`: Use `pathlib.Path` methods (`Path.open()`, `.exists()`, `.unlink()`) instead of `os.path` or builtin `open()`.
@@ -48,7 +48,7 @@ patterns, and error handling rather than introducing new conventions:
   - `TRY301`: Raising and catching an exception inside the same `try` block is flagged; use a helper or restructure.
 - Modern type hints (`str | None`, `list[str]`, `dict[str, Any]`) on function signatures.
 - Log through the per-task loggers in `instarec/log.py` (`MAIN`, `INIT`, `API`, `MPD`, `PAST`, `SEARCH`, `LIVE_POLL`,
-  `LIVE_DL`, `MERGE`, `SUMMARY`) with f-strings; don't create ad-hoc loggers or use `print` (except in
+  `LIVE_DL`, `MERGE`, `SUMMARY`, `WATCH`) with f-strings; don't create ad-hoc loggers or use `print` (except in
   `interactive.py`, which talks to the user directly). They log to the `instarec` logger (a `NullHandler` keeps library
   use silent; the CLI configures the root logger) and prefix messages with the recording's `log_context`, which
   `StreamDownloader.run()` sets in the `log.RECORDING` context variable so tasks and threads started inside inherit it.

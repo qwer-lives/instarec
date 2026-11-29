@@ -87,5 +87,4 @@ async def process_live_downloads(downloader: "StreamDownloader"):
 
             downloader.live_download_queue.task_done()
     finally:
-        if progress_bar is not None:
-            progress_bar.close()
+        progress_bar.close()

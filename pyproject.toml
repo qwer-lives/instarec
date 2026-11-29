@@ -23,7 +23,7 @@ dependencies = [
     "tqdm",
     "platformdirs",
     "curl_cffi",
-    "aiograpi>=2.1.22",
+    "aiograpi>=2.1.23",
     "httpx[socks]>=0.28.1",
 ]
 

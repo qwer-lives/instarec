@@ -1,6 +1,5 @@
 import asyncio
 from typing import TYPE_CHECKING
-from urllib.parse import urljoin
 
 import aiohttp
 
@@ -34,7 +33,6 @@ async def search_forwards_for_next_segment(downloader: "StreamDownloader", start
     log.SEARCH.info(f"Searching for next segment from t={start_t}...")
     options = downloader.options
     semaphore = asyncio.Semaphore(options.max_search_requests)
-    media_template = downloader.stream_info["video"]["media"]
 
     all_tasks = []
     try:
@@ -47,11 +45,7 @@ async def search_forwards_for_next_segment(downloader: "StreamDownloader", start
             log.SEARCH.debug(f"Searching in range t=[{chunk_start}, {chunk_end})...")
 
             chunk_tasks = [
-                asyncio.create_task(
-                    check_url_exists(
-                        downloader, urljoin(downloader.base_url, media_template.replace("$Time$", str(t))), t, semaphore
-                    )
-                )
+                asyncio.create_task(check_url_exists(downloader, io.segment_url(downloader, "video", t), t, semaphore))
                 for t in range(chunk_start, chunk_end)
             ]
             all_tasks.extend(chunk_tasks)
@@ -80,7 +74,7 @@ async def download_past_segments(downloader: "StreamDownloader"):
     if publish_frame_time is not None:
         log.PAST.debug(f"MPD has publishFrameTime={publish_frame_time}. Starting from here.")
         current_t = publish_frame_time
-        url = urljoin(downloader.base_url, downloader.stream_info["video"]["media"].replace("$Time$", str(current_t)))
+        url = io.segment_url(downloader, "video", current_t)
         if await check_url_exists(downloader, url, current_t, asyncio.Semaphore(1)) is None:
             # The first segment can start a few ms after publishFrameTime (e.g. 5018 vs 5000): not a missing segment
             log.PAST.info(f"No segment at publishFrameTime={current_t}. Searching for the first one...")
@@ -107,23 +101,16 @@ async def download_past_segments(downloader: "StreamDownloader"):
             video_segment = await io.download_and_append_segment(
                 downloader, current_t, "past", downloader.video_past_path, downloader.audio_past_path, log.PAST
             )
-            if video_segment:
-                next_t = next_segment_time(video_segment)
-                if next_t is not None and next_t > current_t:
-                    progress_bar.update(next_t - current_t)
-                    current_t = next_t
-                else:
+            next_t = next_segment_time(video_segment) if video_segment else None
+            if next_t is None or next_t <= current_t:
+                if video_segment:
                     log.PAST.warning(f"No segment duration (sidx) at t={current_t}. Searching for next segment...")
-                    old_t = current_t
-                    current_t = await search_forwards_for_next_segment(downloader, current_t + 1)
-                    if current_t:
-                        progress_bar.update(current_t - old_t)
-            else:
-                log.PAST.warning(f"Segment at t={current_t} missing. Searching for next available...")
-                old_t = current_t
-                current_t = await search_forwards_for_next_segment(downloader, current_t + 1)
-                if current_t:
-                    progress_bar.update(current_t - old_t)
+                else:
+                    log.PAST.warning(f"Segment at t={current_t} missing. Searching for next available...")
+                next_t = await search_forwards_for_next_segment(downloader, current_t + 1)
+            if next_t is not None:
+                progress_bar.update(next_t - current_t)
+            current_t = next_t
 
             if downloader.options.past_segment_delay > 0:
                 elapsed_time = asyncio.get_running_loop().time() - loop_start_time
@@ -131,7 +118,6 @@ async def download_past_segments(downloader: "StreamDownloader"):
                 if wait_time > 0:
                     await asyncio.sleep(wait_time)
     finally:
-        if progress_bar is not None:
-            progress_bar.close()
+        progress_bar.close()
 
     log.PAST.info("Past segment download task finished.")

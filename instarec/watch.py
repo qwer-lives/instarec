@@ -1,5 +1,3 @@
-"""Record every live of some accounts (or every live push the account gets) as it starts: `instarec watch`."""
-
 import asyncio
 import contextlib
 import json
@@ -23,15 +21,10 @@ _UNSAFE = re.compile(r'[\x00-\x1f<>:"/\\|?*]+')
 
 
 def _safe(value: str, limit: int = 80) -> str:
-    """A string usable as (part of) a file name on any OS."""
     return _UNSAFE.sub("_", value).strip(" .")[:limit].strip(" .") or "_"
 
 
 def output_path(template: str, broadcast: Broadcast) -> Path:
-    """Fill the output template (`{username} {user_id} {full_name} {broadcast_id} {title} {date:%…}`) for a broadcast.
-
-    `{date}` is when the live started. Values are made safe for file names; the template's own `/` make directories.
-    """
     started = datetime.fromtimestamp(broadcast.published_time) if broadcast.published_time else datetime.now()
     username = broadcast.username or broadcast.user_id
     path = template.format(
@@ -46,7 +39,6 @@ def output_path(template: str, broadcast: Broadcast) -> Path:
 
 
 def check_template(template: str) -> None:
-    """Raise ValueError if the template can't be filled."""
     example = Broadcast("1", "1", "user", "User", "Title", None, None, None, "https://example.com/1.mpd", None, {})
     try:
         output_path(template, example)
@@ -55,11 +47,6 @@ def check_template(template: str) -> None:
 
 
 class Targets:
-    """The user IDs to record, from names on the command line and an optional file (one per line, `#` comments).
-
-    Usernames are resolved once through the web profile page and cached in `cache_path`; numeric IDs need no lookup.
-    """
-
     def __init__(self, names: list[str], file: Path | None, cache_path: Path, proxy: str | None = None):
         self.names = list(names)
         self.file = file
@@ -88,7 +75,6 @@ class Targets:
         log.WATCH.info(f"Watching {len(resolved)} target(s): {listed}.")
 
     async def reload_on_change(self) -> None:
-        """Re-read the targets file whenever it changes (a local mtime check every few seconds)."""
         while True:
             await asyncio.sleep(TARGETS_FILE_CHECK_SECONDS)
             mtime = await asyncio.to_thread(self._mtime)
@@ -121,7 +107,7 @@ class Targets:
             log.WATCH.warning(f"Targets file {self.file} doesn't exist (yet).")
             return None, []
         lines = self.file.read_text(encoding="utf-8").splitlines()
-        return self._mtime(), [line.split("#", 1)[0].strip() for line in lines if line.split("#", 1)[0].strip()]
+        return self._mtime(), [name for line in lines if (name := line.split("#", 1)[0].strip())]
 
     def _read_cache(self) -> dict[str, str]:
         try:
@@ -147,12 +133,6 @@ class _RecordingFilter(logging.Filter):
 
 
 class Recordings:
-    """One StreamDownloader task per broadcast, deduplicated by broadcast ID, at most `max_concurrent` at a time.
-
-    Recordings run as their own tasks, so stopping the watcher doesn't cancel them: `stop()` stops them gracefully
-    (they merge) and `wait()` waits for every merge.
-    """
-
     def __init__(
         self,
         options: RecordOptions,
@@ -197,15 +177,17 @@ class Recordings:
         async with self._slots:
             if self._stopping:
                 return
+            handler = await asyncio.to_thread(self._log_handler, name, output)
             downloader = StreamDownloader(broadcast.mpd_url, output, self.options, log_context=name)
             self.active[broadcast.broadcast_id] = downloader
-            handler = await asyncio.to_thread(self._log_handler, name, output)
             log.WATCH.info(f"Recording broadcast {broadcast.broadcast_id} to {output} (title: {broadcast.title!r})")
             try:
                 summary = await downloader.run()
                 log.SUMMARY.info(f"Segments recorded: {segments_line(summary)}.")
             except RecordingError as e:
                 log.WATCH.error(f"Could not record broadcast {broadcast.broadcast_id}: {e}")
+            except Exception:
+                log.WATCH.exception(f"Recording broadcast {broadcast.broadcast_id} failed unexpectedly.")
             finally:
                 del self.active[broadcast.broadcast_id]
                 if handler:
@@ -226,7 +208,6 @@ class Recordings:
 async def watch(
     session: InstagramSession, targets: Targets | None, recordings: Recordings, stop_event: asyncio.Event
 ) -> None:
-    """Record lives until `stop_event` is set (`targets=None` accepts every live push), then merge every recording."""
     reload = asyncio.create_task(targets.reload_on_change()) if targets and targets.file else None
     try:
         async with LiveWatcher(session, recordings.on_live, accept_user=targets.accepts if targets else None):

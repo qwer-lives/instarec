@@ -54,14 +54,12 @@ class Broadcast:
     published_time: int | None
     width: int | None
     height: int | None
-    """Display size from `dimensions`, not the stream's resolution (the MPD's representations have that)."""
     mpd_url: str
     cover_frame_url: str | None
     raw: dict[str, Any] = field(repr=False)
 
     @classmethod
     def from_info(cls, info: dict[str, Any], user_id: str) -> "Broadcast":
-        """Build from a `live/{broadcast_id}/info/` response or a `feed/reels_tray/` `broadcasts` entry."""
         owner = info.get("broadcast_owner") or {}
         dimensions = info.get("dimensions") or {}
         published_time = info.get("published_time")
@@ -81,17 +79,6 @@ class Broadcast:
 
 
 class LiveWatcher:
-    """Receives Instagram live notifications over FBNS push and hands each new broadcast to `on_live`.
-
-    Once the push connection is first up, the lives already in progress are handed over too (one `feed/reels_tray/`
-    request: every followed account that is live). Reconnects don't repeat it. A broadcast can reach `on_live` twice
-    (from that check and a push), so deduplicate by `broadcast_id`.
-
-    `accept_user(user_id)` filters broadcasts before they are looked up (None accepts every live push the account
-    receives, and every followed account already live); `on_state` is called on every `WatcherState` change, with the
-    reason in `error`.
-    """
-
     def __init__(
         self,
         session: InstagramSession,
@@ -249,7 +236,6 @@ class LiveWatcher:
             self._client = None
 
     async def _recover(self, error: Exception, failures: int) -> bool:
-        """Log in again or re-register the push token when the failure calls for it; True if either happened."""
         if is_login_required(error):
             log.WATCH.warning(f"Session expired ({error}). Logging in again.")
             await self.session.invalidate()

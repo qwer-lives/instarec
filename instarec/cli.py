@@ -1,7 +1,6 @@
 import argparse
 import asyncio
 import contextlib
-import dataclasses
 import logging
 import signal
 import sys
@@ -296,7 +295,6 @@ def record_options(args: argparse.Namespace) -> RecordOptions:
 
 @contextlib.contextmanager
 def stop_on_interrupt(stop: Callable[[], None], stopping_message: str, abort_message: str):
-    """The first SIGINT (or SIGBREAK on Windows) calls `stop()`; the second cancels the current task."""
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     stopping = False
@@ -332,7 +330,6 @@ async def record(args: argparse.Namespace, mpd_url: str) -> None:
 
 
 async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
-    """The MPD URL to record: the input itself if it is one, else the live of the given username / profile / user ID."""
     identifier: str = args.url_or_username
     if "live-dash" in identifier.lower() and ".mpd" in identifier.lower():
         return identifier
@@ -345,7 +342,7 @@ async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
         log.MAIN.error(f"Not Found error: {identifier} is not currently live.")
     except instagram.UserNotFoundError as e:
         log.MAIN.error(f"Not Found error: {e}")
-    except instagram.AuthError as e:
+    except (instagram.AuthError, FileNotFoundError) as e:
         log.MAIN.error(f"Authentication error: {e}")
     except Exception as e:
         log.MAIN.error(f"Unexpected error: {e}")
@@ -359,7 +356,7 @@ async def main(args: argparse.Namespace) -> int:
 
     if args.interactive:
         try:
-            selections = await interactive_stream_selection(mpd_url)
+            selections = await interactive_stream_selection(mpd_url, args.proxy)
         except Exception as e:
             log.MAIN.error(f"Failed to fetch streams for interactive selection: {e}")
             return 1
@@ -390,8 +387,7 @@ async def watch_main(args: argparse.Namespace) -> int:
             return 1
 
     session = instagram.InstagramSession(credentials, CONFIG_DIR / "session.json", args.proxy)
-    options = dataclasses.replace(record_options(args), progress=False)
-    recordings = watch.Recordings(options, args.output, args.max_concurrent, args.log_dir)
+    recordings = watch.Recordings(record_options(args), args.output, args.max_concurrent, args.log_dir)
     stop_event = asyncio.Event()
     with stop_on_interrupt(
         stop_event.set,

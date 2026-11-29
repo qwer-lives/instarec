@@ -62,7 +62,7 @@ This will install the tool and make the `instarec` command available in your ter
 
 ### Manually Getting the MPD URL
 
-You can manually find the manifest URL (`.mpd`) thourgh the browser:
+You can manually find the manifest URL (`.mpd`) through the browser:
 
 1.  Open the Instagram livestream in a web browser.
 2.  Open the **Developer Tools** (usually by pressing `F12` or `Ctrl+Shift+I`).

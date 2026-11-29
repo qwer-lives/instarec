@@ -42,8 +42,12 @@ class UserInfo:
     full_name: str | None = None
 
 
+def _user_info(user: dict, username: str) -> UserInfo | None:
+    user_id = user.get("pk") or user.get("id")
+    return UserInfo(str(user_id), user.get("username") or username, user.get("full_name") or None) if user_id else None
+
+
 def normalize_identifier(identifier: str) -> str:
-    """A username or user ID from a profile URL, `@username` or bare value."""
     clean = identifier.strip()
     if "instagram.com/" in clean:
         clean = clean.rstrip("/").split("instagram.com/")[-1].split("/")[0]
@@ -86,7 +90,6 @@ def _display_name(html_text: str, username: str) -> str | None:
 
 
 def parse_profile_html(html_text: str, username: str) -> UserInfo | None:
-    """User ID, username and display name from a profile page (Relay JSON first, then ID patterns)."""
     for script_match in re.finditer(
         r'<script[^>]*type=["\']application/json["\'][^>]*>(.*?)</script>', html_text, re.DOTALL
     ):
@@ -98,10 +101,8 @@ def parse_profile_html(html_text: str, username: str) -> UserInfo | None:
         except ValueError:
             log.API.debug("Relay JSON script parsing failed.")
             continue
-        if user and (user.get("pk") or user.get("id")):
-            return UserInfo(
-                str(user.get("pk") or user.get("id")), user.get("username") or username, user.get("full_name") or None
-            )
+        if user and (info := _user_info(user, username)):
+            return info
 
     id_match = next((match for pattern in ID_PATTERNS if (match := re.search(pattern, html_text))), None)
     if not id_match:
@@ -112,17 +113,11 @@ def parse_profile_html(html_text: str, username: str) -> UserInfo | None:
 async def _fetch_web_profile_info(
     username: str, headers: dict[str, str], cookies: dict[str, str], proxy: str | None
 ) -> UserInfo | None:
-    headers = {**headers, "x-asbd-id": "198387", "Referer": PROFILE_URL.format(username=username)}
+    headers = {**headers, "Referer": PROFILE_URL.format(username=username)}
     try:
         status_code, text, _ = await fetch_url(WEB_PROFILE_INFO_URL.format(username=username), headers, cookies, proxy)
         if status_code == 200:
-            user = json.loads(text).get("data", {}).get("user", {})
-            if user and (user.get("id") or user.get("pk")):
-                return UserInfo(
-                    str(user.get("id") or user.get("pk")),
-                    user.get("username") or username,
-                    user.get("full_name") or None,
-                )
+            return _user_info(json.loads(text).get("data", {}).get("user") or {}, username)
     except Exception as e:
         log.API.debug(f"web_profile_info fetch failed: {e}")
     return None
@@ -134,7 +129,6 @@ async def resolve_user(
     cookies: dict[str, str] | None = None,
     proxy: str | None = None,
 ) -> UserInfo:
-    """Resolve a username, `@username` or profile URL to a `UserInfo`; numeric IDs are returned without a request."""
     username = normalize_identifier(identifier).lower()
     if username.isdigit():
         return UserInfo(username)
@@ -168,7 +162,7 @@ async def resolve_user(
         log.API.debug(f"Resolved user ID '{user.user_id}' via web_profile_info for '{username}'")
         return user
 
-    if "/accounts/login" in final_url or "/login" in final_url:
+    if "/login" in final_url:
         raise AuthError("Instagram redirected to the login page. Authentication is required or cookies are expired.")
 
     raise UserNotFoundError(f"User '{username}' does not exist.")

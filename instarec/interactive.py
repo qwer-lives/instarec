@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 import aiohttp
 
 from . import mpd
+from .proxy import proxy_connector
 
 
 def _select(reps: list[ET.Element], media_type: str) -> str:
@@ -32,15 +33,12 @@ def _select(reps: list[ET.Element], media_type: str) -> str:
             sys.exit(0)
 
 
-async def interactive_stream_selection(mpd_url: str) -> dict[str, str | None]:
+async def interactive_stream_selection(mpd_url: str, proxy: str | None = None) -> dict[str, str | None]:
     print("Fetching stream information for interactive selection...")
-    try:
-        async with aiohttp.ClientSession() as session:
-            root, _ = await mpd.fetch_and_parse_mpd(session, mpd_url, retries=5, retry_delay=1.0)
-            if root is None:
-                raise RuntimeError("Could not fetch or parse manifest from URL.")
-    except aiohttp.ClientError as e:
-        raise RuntimeError(f"Could not fetch manifest from URL. {e}") from e
+    async with aiohttp.ClientSession(connector=proxy_connector(proxy) if proxy else None) as session:
+        root, _ = await mpd.fetch_and_parse_mpd(session, mpd_url, retries=5, retry_delay=1.0)
+    if root is None:
+        raise RuntimeError("Could not fetch or parse manifest from URL.")
 
     video_reps = root.findall('.//mpd:Representation[@mimeType="video/mp4"]', mpd.NS)
     audio_reps = root.findall('.//mpd:Representation[@mimeType="audio/mp4"]', mpd.NS)

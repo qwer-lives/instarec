@@ -4,8 +4,6 @@ from .. import log
 
 
 class ConnectionLogThrottler:
-    """Keeps a flapping push connection from flooding the log: the first error, bursts at most hourly, else daily."""
-
     REPORT_INTERVAL = 86400.0
     RAPID_FAIL_THRESHOLD = 3
     RAPID_FAIL_WINDOW = 600.0

@@ -3,8 +3,6 @@ from dataclasses import dataclass
 
 @dataclass
 class RecordOptions:
-    """Settings for one recording. The defaults are the command-line defaults."""
-
     poll_interval: float = 2.0
     max_search_requests: int = 50
     download_retries: int = 5

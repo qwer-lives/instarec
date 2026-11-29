@@ -4,8 +4,6 @@ from tqdm.asyncio import tqdm
 
 
 class ProgressBar:
-    """A no-op when disabled: tqdm starts its monitor thread even for a disabled bar."""
-
     def __init__(self, stream_name: str, total: int | None = None, disable: bool = False):
         self.stream_name = stream_name
         self._pbar: tqdm | None = None
