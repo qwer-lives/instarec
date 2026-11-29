@@ -9,7 +9,7 @@
 -   **Optimized Performance**: Downloads segments efficiently and merges the final video without needing to re-encode.
 -   **Segment Loss Detection**: Reports how many segments were recorded and which are missing.
 -   **Flexible Usage**: Use either a direct `.mpd` manifest URL or an Instagram username to start a download.
--   **Watch Mode**: Record every live of chosen accounts as it starts, from Instagram's push notifications instead of polling.
+-   **Watch Mode**: Record every live of chosen accounts as it starts, from Instagram's push notifications.
 -   **Customizable**: Offers a wide range of command-line arguments to tailor the downloading process.
 -   **Python API**: Record livestreams from your own code with `StreamDownloader`.
 
@@ -33,8 +33,8 @@ This will install the tool and make the `instarec` command available in your ter
 
 `instarec` has two commands:
 
--   **`instarec record`** (the default, so `record` can be left out) records one live now, from a direct `.mpd` URL, an Instagram profile link, a username or a user ID.
--   **`instarec watch`** listens for Instagram's live push notifications and records every live of the accounts you choose as it starts. See [Watching for Lives](#watching-for-lives).
+-   **`instarec record`** (the default, so `record` can be left out) records one ongoing livestream, from a direct `.mpd` URL, an Instagram profile link, a username or a user ID.
+-   **`instarec watch`** listens for Instagram's live push notifications and records every live of the accounts you choose as it starts. See [Watching for Livestreams](#watching-for-livestreams).
 
 ### Basic Examples
 
@@ -53,14 +53,14 @@ This will install the tool and make the `instarec` command available in your ter
     instarec <mpd_url> my_video.mkv --video-quality <video_id>
     ```
 
--   **Record a user's current live** (needs [cookies or credentials](#using-instagram-usernames-requires-authentication)):
+-   **Record a user's ongoing livestream** (needs [cookies or credentials](#authentication)):
     ```bash
     instarec <username> my_video.mkv
     ```
 
-    A user whose name is `watch` or `record` is recorded with an explicit command: `instarec record watch my_video.mkv`. To record a user's lives as they start, use [`instarec watch`](#watching-for-lives).
+    To record a user's lives as they start, use [`instarec watch`](#watching-for-livestreams).
 
-### Manually Getting the MPD URL
+#### Manually Getting the MPD URL
 
 You can manually find the manifest URL (`.mpd`) through the browser:
 
@@ -70,16 +70,39 @@ You can manually find the manifest URL (`.mpd`) through the browser:
 4.  In the filter box, type `.mpd` to find the manifest request.
 5.  Right-click the request and copy the full URL.
 
-### Using Instagram Usernames (Requires Authentication)
+### Watching for Livestreams
 
-To download by specifying a username, profile link, or user ID, you must authenticate with Instagram. Two authentication methods are supported: **Cookie-based** and **Credentials-based**.
+`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: when it starts, one request finds the targets that are already live, and after that Instagram is only queried when a push says someone went live.
 
-> [!WARNING]
-> Instagram is known for flagging accounts that make automated requests. Continuously polling a user's live status **may get your account flagged or temporarily blocked**. Use this feature at your own risk.
+```bash
+# record these accounts whenever they go live
+instarec watch alice bob 1234567890 -o "lives/{username}/{date:%Y%m%d_%H%M%S}_{broadcast_id}.mkv"
+
+# targets from a file (one per line), re-read when it changes
+instarec watch --targets-file targets.txt --max-concurrent 3 --log-dir logs
+
+# every live this account gets a notification for
+instarec watch --any --no-past
+```
+
+Requirements:
+
+-   [Credentials-based authentication](#2-credentials-based-authentication): push notifications need a mobile login, so `--cookies` can't be used.
+-   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Livestreams that start while `instarec watch` is disconnected (between a drop and the reconnect) are missed.
+-   Run one `instarec watch` per account at a time: two push connections sharing `session.json` disconnect each other.
+
+The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%...}` (when the live started), and `.mkv` is added if the template has no extension.
+
+### Authentication
+
+Two methods are supported:
+
+-   **Cookies** (`--cookies`): works for `record` only, used to look up the account and its livestream.
+-   **Credentials** (`credentials.json`): works for `record` too, and is required for [`instarec watch`](#watching-for-livestreams).
 
 #### 1. Cookie-Based Authentication
 
-This method uses session cookies exported from your browser.
+This method uses session cookies exported from your browser. They are only used to resolve the account you give to `instarec record` and find its livestream; `instarec watch` can't use them.
 
 1.  **Export your Instagram cookies:**
 
@@ -115,29 +138,6 @@ This method logs in with your username and password through [aiograpi](https://g
     * **`totp_seed`** *(optional)*: Your 2FA TOTP seed from Instagram. If omitted or empty, standard password-only login will be attempted.
 
     > **Note**: A cached `session.json` is automatically saved in the same directory after the first successful login, avoiding repeated logins on subsequent runs.
-
-### Watching for Lives
-
-`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: when it starts, one request finds the targets that are already live, and after that Instagram is only queried when a push says someone went live.
-
-```bash
-# record these accounts whenever they go live
-instarec watch alice bob 1234567890 -o "lives/{username}/{date:%Y%m%d_%H%M%S}_{broadcast_id}.mkv"
-
-# targets from a file (one per line, # comments), re-read when it changes
-instarec watch --targets-file targets.txt --max-concurrent 3 --log-dir logs
-
-# every live this account gets a notification for
-instarec watch --any --no-past
-```
-
-Requirements:
-
--   [Credentials-based authentication](#2-credentials-based-authentication): push notifications need a mobile login, so `--cookies` can't be used. Add `totp_seed` if the account has two-factor authentication, or logging in again after the session expires fails.
--   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Lives that start while `instarec watch` is disconnected (between a drop and the reconnect) are missed.
--   Run one `instarec watch` per account at a time: two push connections sharing `session.json` disconnect each other.
-
-Each broadcast is recorded once, even if its push arrives twice, and its log lines are prefixed with the username. Usernames are resolved to user IDs once and cached in `user_ids.json` next to `credentials.json`. The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%…}` (when the live started); values are made safe for file names, and `.mkv` is added if the template has no extension.
 
 ### Command-Line Arguments
 
