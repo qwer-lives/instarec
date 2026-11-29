@@ -110,6 +110,7 @@ tests/
   test_proxy.py     Proxy URL normalization (default ports), redaction, aiohttp connector parsing, aiograpi + SOCKS
   test_past.py      Past recovery's start at publishFrameTime (fake network calls)
   test_io.py        on_preview fires once per preview_wanted with init + segment; a failing callback is contained
+  test_progress_bar.py  A disabled ProgressBar creates no tqdm (and so no tqdm monitor thread)
   test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
                     (cache, file reload)
 ```
