@@ -214,6 +214,7 @@ asyncio.run(main())
 -   **`stop()`** ends the recording like `Ctrl+C` does. It can be called from any thread.
 -   **`summary()`** returns the recording's stats as a dict at any time: the selected representations, then for the `past` and `live` tracks the bytes written, the expected and written segment counts and the missing ranges (segment indexes), and the merge result once merged.
 -   **`preview()`** returns the initialization segment followed by the latest video segment: a small MP4 that can be decoded for a thumbnail, or `None` before the first segment. To be told instead of asking, pass `on_preview=callback` and set `downloader.preview_wanted = True` (from any thread): the next video segment written clears the flag and calls `callback(preview())`, once. Set the flag again for another one. The callback runs in the recording's event loop thread, so keep it quick (hand the bytes off instead of decoding them there); an exception in it is logged, not raised.
+-   **`audio_preview()`** returns the same for audio: the audio initialization segment followed by the latest audio segment (the one downloaded with `preview()`'s video segment, so inside `on_preview` the two match), or `None` before the first segment.
 -   **Logging**: messages go to the `instarec` logger. With `log_context` set, each message is prefixed with `[log_context]` and its record carries it as the `recording` attribute.
 -   **Progress bars** are only shown with `RecordOptions(progress=True)`.
 

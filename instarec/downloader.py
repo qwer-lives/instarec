@@ -14,6 +14,11 @@ from .options import RecordOptions
 from .proxy import proxy_connector, redact_proxy_url
 
 
+def _latest_with_init(init: bytes | None, latest: dict[str, bytes]) -> bytes | None:
+    segment = latest.get("live") or latest.get("past")
+    return init + segment if init and segment else None
+
+
 def _track_summary(name: str, results: list[tuple[int, bool]], bytes_written: int) -> dict:
     ordered = sorted(results)
     missing = [index for index, (_, ok) in enumerate(ordered) if not ok]
@@ -67,7 +72,9 @@ class StreamDownloader:
         self.ended_at: float | None = None
         self.merge_result: dict[str, Any] = {}
         self.video_init: bytes | None = None
+        self.audio_init: bytes | None = None
         self.latest_video: dict[str, bytes] = {}
+        self.latest_audio: dict[str, bytes] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
 
     async def run(self) -> dict[str, Any]:
@@ -103,10 +110,10 @@ class StreamDownloader:
         }
 
     def preview(self) -> bytes | None:
-        segment = self.latest_video.get("live") or self.latest_video.get("past")
-        if self.video_init and segment:
-            return self.video_init + segment
-        return None
+        return _latest_with_init(self.video_init, self.latest_video)
+
+    def audio_preview(self) -> bytes | None:
+        return _latest_with_init(self.audio_init, self.latest_audio)
 
     async def _download(self):
         self.segments_dir.mkdir(parents=True, exist_ok=True)
@@ -155,7 +162,7 @@ class StreamDownloader:
 
     async def _download_init_segments(self):
         log.INIT.info("Downloading initialization segments...")
-        self.video_init, audio_init = await asyncio.gather(
+        self.video_init, self.audio_init = await asyncio.gather(
             io.download_file(
                 self, urljoin(self.base_url, self.stream_info["video"]["init"]), self.video_past_path, log.INIT
             ),
@@ -163,5 +170,5 @@ class StreamDownloader:
                 self, urljoin(self.base_url, self.stream_info["audio"]["init"]), self.audio_past_path, log.INIT
             ),
         )
-        if not (self.video_init and audio_init):
+        if not (self.video_init and self.audio_init):
             raise InitSegmentError("Failed to download one or more initialization segments. Cannot proceed.")

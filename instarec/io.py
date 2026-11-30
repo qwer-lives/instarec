@@ -92,6 +92,7 @@ async def download_and_append_segment(
         downloader.bytes_written[track] += len(video_content) + len(audio_content)
         downloader.segment_results[track].append((timestamp, True))
         downloader.latest_video[track] = video_content
+        downloader.latest_audio[track] = audio_content
         if downloader.preview_wanted and downloader.on_preview:
             downloader.preview_wanted = False
             _call_on_preview(downloader, log)

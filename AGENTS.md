@@ -73,7 +73,7 @@ instarec/
   options.py        RecordOptions dataclass: recording settings, defaults shared with the CLI arguments
   exceptions.py     RecordingError hierarchy (ManifestError, InitSegmentError) raised when a recording can't start
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
-                    preview
+                    preview/audio_preview
   mpd.py            Fetch/parse the MPD manifest (xml.etree), select video/audio representations
   past.py           Recover already-broadcast segments (before the first manifest's live edge)
   live.py           Poll the manifest for new segments and download them (producer/consumer via asyncio.Queue)
