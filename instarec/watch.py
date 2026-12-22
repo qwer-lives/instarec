@@ -206,11 +206,20 @@ class Recordings:
 
 
 async def watch(
-    session: InstagramSession, targets: Targets | None, recordings: Recordings, stop_event: asyncio.Event
+    session: InstagramSession,
+    targets: Targets | None,
+    recordings: Recordings,
+    stop_event: asyncio.Event,
+    check_live_on_start: bool = True,
 ) -> None:
     reload = asyncio.create_task(targets.reload_on_change()) if targets and targets.file else None
     try:
-        async with LiveWatcher(session, recordings.on_live, accept_user=targets.accepts if targets else None):
+        async with LiveWatcher(
+            session,
+            recordings.on_live,
+            accept_user=targets.accepts if targets else None,
+            check_live_on_start=check_live_on_start,
+        ):
             await stop_event.wait()
     finally:
         if reload:

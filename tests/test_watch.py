@@ -2,8 +2,10 @@ import asyncio
 from pathlib import Path
 from typing import ClassVar
 
-from instarec import RecordOptions, log, watch
-from instarec.instagram import Broadcast, UserInfo
+import pytest
+
+from instarec import RecordOptions, cli, log, watch
+from instarec.instagram import Broadcast, Credentials, UserInfo
 
 
 def broadcast(broadcast_id: str, username: str = "alice", title: str | None = "hi") -> Broadcast:
@@ -127,3 +129,24 @@ def test_targets_resolve_once_and_reload(monkeypatch, tmp_path):
     assert lookups == ["alice", "bob"]
     assert targets.accepts("43")
     assert not targets.accepts("44")
+
+
+@pytest.mark.parametrize(("argv", "expected"), [([], True), (["--no-live-check"], False)])
+def test_no_live_check_reaches_the_watcher(monkeypatch, argv, expected):
+    received = []
+
+    class FakeWatcher:
+        def __init__(self, session, on_live, **options):
+            received.append(options["check_live_on_start"])
+
+        async def __aenter__(self):
+            raise asyncio.CancelledError
+
+        async def __aexit__(self, *exc):
+            pass
+
+    monkeypatch.setattr(watch, "LiveWatcher", FakeWatcher)
+    monkeypatch.setattr(cli.instagram, "load_credentials", lambda *args: Credentials("user", "password", "seed"))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(cli.watch_main(cli.parse_args(["watch", "--any", *argv])))
+    assert received == [expected]

@@ -97,7 +97,8 @@ instarec/
                     the device identity (clear_auth), request() / private_request() with one re-login on
                     LoginRequired
     watcher.py      LiveWatcher: FBNS push listener (reconnect/re-login ladder, one feed/reels_tray/ check for lives
-                    already in progress on the first connection), Broadcast, WatcherState
+                    already in progress on the first connection unless `check_live_on_start=False`), Broadcast,
+                    WatcherState
     _throttle.py    ConnectionLogThrottler: keeps a flapping push connection from flooding the log
     exceptions.py   InstagramError hierarchy (AuthError, UserNotFoundError, UserNotLiveError)
 tests/
@@ -162,10 +163,10 @@ otherwise raise `UserNotLiveError`.
    `lookup.resolve_user` (web, one lookup per new name, cached).
 2. `watch.Recordings` gets `RecordOptions` with `progress=False`, the `--output` template, `--max-concurrent` (a
    semaphore) and `--log-dir`.
-3. `watch.watch` runs `LiveWatcher(session, recordings.on_live, accept_user=targets.accepts)` until the first Ctrl+C
+3. `watch.watch` runs `LiveWatcher(session, recordings.on_live, accept_user=targets.accepts, …)` until the first Ctrl+C
    sets the stop event, plus `Targets.reload_on_change` (mtime check every 10 s) with a targets file. Once the push
    connection is first up, `LiveWatcher` also hands over the targets already live (`_check_live_now`: one
-   `feed/reels_tray/` request, `broadcasts` entries, not repeated on reconnects).
+   `feed/reels_tray/` request, `broadcasts` entries, not repeated on reconnects), unless `--no-live-check`.
    `Recordings.on_live` ignores broadcast IDs it has seen and starts each new broadcast as its own task (not the
    watcher's, so stopping the watcher doesn't cancel it): set `log.RECORDING` to the username, fill the template
    (`output_path`, file-name-safe values), wait for a slot, add a per-recording `FileHandler` filtered on the

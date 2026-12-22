@@ -46,13 +46,13 @@ class FakeSession:
         self.invalidated += 1
 
 
-def make_watcher(session, accept_user=None):
+def make_watcher(session, **options):
     received = []
 
     async def on_live(broadcast):
         received.append(broadcast)
 
-    return LiveWatcher(session, on_live, accept_user=accept_user), received
+    return LiveWatcher(session, on_live, **options), received
 
 
 def test_broadcast_from_info():
@@ -92,6 +92,19 @@ def test_lives_in_progress_are_checked_on_the_first_connection_only():
     session, received = asyncio.run(scenario())
     assert session.requests == ["reels_tray"]
     assert [b.broadcast_id for b in received] == ["123"]
+
+
+def test_check_live_on_start_can_be_disabled():
+    async def scenario():
+        session = FakeSession(TRAY)
+        live_watcher, _ = make_watcher(session, check_live_on_start=False)
+        await live_watcher._connect(FakeClient())
+        while live_watcher._tasks:
+            await asyncio.gather(*live_watcher._tasks)
+        await live_watcher.stop()
+        return session
+
+    assert asyncio.run(scenario()).requests == []
 
 
 def test_non_live_push_is_ignored():

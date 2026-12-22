@@ -223,6 +223,11 @@ def get_argument_parser() -> argparse.ArgumentParser:
         default=watch.DEFAULT_TEMPLATE,
         help="Output path template: {username} {user_id} {full_name} {broadcast_id} {title} {date:%%Y%%m%%d…}.",
     )
+    watch_group.add_argument(
+        "--no-live-check",
+        action="store_true",
+        help="Don't look for targets that are already live when starting; only record lives announced by a push.",
+    )
     watch_group.add_argument("--max-concurrent", type=int, help="Maximum simultaneous recordings; no limit if not set.")
     watch_group.add_argument("--log-dir", type=Path, help="Also write a log file per recording to this directory.")
     return parser
@@ -394,7 +399,7 @@ async def watch_main(args: argparse.Namespace) -> int:
         "Stopping: no new recordings; running ones stop and merge. Press Ctrl+C again to abort.",
         "Aborting the recordings.",
     ):
-        await watch.watch(session, targets, recordings, stop_event)
+        await watch.watch(session, targets, recordings, stop_event, check_live_on_start=not args.no_live_check)
     return 0
 
 

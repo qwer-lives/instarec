@@ -41,6 +41,8 @@ def test_watch_args():
         "{username}/{title}",
     )
     assert record_options(args).no_past
+    assert not args.no_live_check
+    assert parse_args(["watch", "alice", "--no-live-check"]).no_live_check
 
 
 @pytest.mark.parametrize(

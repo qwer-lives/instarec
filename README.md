@@ -72,7 +72,7 @@ You can manually find the manifest URL (`.mpd`) through the browser:
 
 ### Watching for Livestreams
 
-`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: when it starts, one request finds the targets that are already live, and after that Instagram is only queried when a push says someone went live.
+`instarec watch` keeps a push notification connection to Instagram (FBNS, the same channel the Android app uses) and starts a recording as soon as a target goes live. It doesn't poll: when it starts, one request finds the targets that are already live (skip it with `--no-live-check`), and after that Instagram is only queried when a push says someone went live.
 
 ```bash
 # record these accounts whenever they go live
@@ -182,6 +182,7 @@ Options shared by `record` and `watch`:
 | `--any`                  |       | Record every live the account gets a notification for, instead of targets.                   |
 | `--targets-file`         |       | A file with one target per line (`#` comments), reloaded when it changes.                     |
 | `--output`               | `-o`  | Output path template (default: `{username}/{date:%Y%m%d_%H%M%S}_{username}_{broadcast_id}.mkv`). |
+| `--no-live-check`        |       | Don't look for targets that are already live when starting; only record lives announced by a push. |
 | `--max-concurrent`       |       | Maximum simultaneous recordings; a live that has to wait starts late, and past recovery fills in its start. |
 | `--log-dir`              |       | Also write a log file per recording to this directory.                                        |
 
@@ -240,5 +241,5 @@ async def main():
 ```
 
 -   **`InstagramSession`** logs in with aiograpi and keeps the session (and the device identity) in the given file. A saved session is only checked with one request; a full login happens when it has expired.
--   **`LiveWatcher`** keeps the push connection alive, reconnecting and logging in again as needed. Once it first connects, it also hands over the lives already in progress (one `feed/reels_tray/` request, not repeated on reconnects), so a broadcast can arrive twice: deduplicate by `broadcast_id`. `accept_user(user_id)` filters broadcasts before they are looked up (`None` accepts every live push, and every followed account already live), and `on_state` is called with each `WatcherState` change.
+-   **`LiveWatcher`** keeps the push connection alive, reconnecting and logging in again as needed. Once it first connects, it also hands over the lives already in progress (one `feed/reels_tray/` request, not repeated on reconnects), so a broadcast can arrive twice: deduplicate by `broadcast_id`. Pass `check_live_on_start=False` to skip that request and only get lives announced by a push. `accept_user(user_id)` filters broadcasts before they are looked up (`None` accepts every live push, and every followed account already live), and `on_state` is called with each `WatcherState` change.
 -   **`Broadcast`** has the broadcast and user IDs, username, full name, title, start time, MPD URL and the raw `live/{id}/info/` response; record it with `StreamDownloader(broadcast.mpd_url, ...)`.

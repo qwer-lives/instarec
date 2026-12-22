@@ -85,6 +85,7 @@ class LiveWatcher:
         on_live: Callable[[Broadcast], Awaitable[None]],
         accept_user: Callable[[str], bool] | None = None,
         on_state: Callable[[WatcherState], None] | None = None,
+        check_live_on_start: bool = True,
     ):
         self.session = session
         self.state: WatcherState | None = None
@@ -97,7 +98,7 @@ class LiveWatcher:
         self._ping_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._throttler = ConnectionLogThrottler()
-        self._checked_live_now = False
+        self._check_live_pending = check_live_on_start
 
     async def __aenter__(self):
         self.start()
@@ -197,8 +198,8 @@ class LiveWatcher:
         self._throttler.record_success()
         self._ping_task = asyncio.create_task(self._ping(client))
         self._set_state(WatcherState.LISTENING)
-        if not self._checked_live_now:
-            self._checked_live_now = True
+        if self._check_live_pending:
+            self._check_live_pending = False
             self._spawn(self._check_live_now())
         return time.monotonic()
 
