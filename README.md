@@ -89,7 +89,7 @@ Requirements:
 
 -   [Credentials-based authentication](#2-credentials-based-authentication): push notifications need a mobile login, so `--cookies` can't be used.
 -   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Livestreams that start while `instarec watch` is disconnected (between a drop and the reconnect) are missed.
--   Run one `instarec watch` per account at a time: two push connections sharing `session.json` disconnect each other.
+-   Run one `instarec watch` per account at a time: two push connections sharing a session disconnect each other.
 
 The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%...}` (when the live started), and `.mkv` is added if the template has no video extension. An existing file is never overwritten: the new recording gets a `_2`, `_3`... at the end of its name.
 
@@ -139,7 +139,7 @@ This method logs in with your username and password through [aiograpi](https://g
 
     * **`totp_seed`** *(optional)*: Your 2FA TOTP seed from Instagram. If omitted or empty, standard password-only login will be attempted.
 
-    > **Note**: A cached `session.json` is automatically saved in the same directory after the first successful login, avoiding repeated logins on subsequent runs.
+    > **Note**: The login is saved as `session_<username>.json` in the same directory after the first successful login, avoiding repeated logins on subsequent runs. Each account has its own, so you can switch between accounts with `--credentials`.
 
 ### Command-Line Arguments
 

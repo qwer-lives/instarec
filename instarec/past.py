@@ -88,8 +88,11 @@ async def follow_segments(
     progress_bar: ProgressBar,
     log: logging.LoggerAdapter,
     delay: float = 0,
-):
-    """Download the segments from `start_t` until `end_t`, each one naming the time of the next."""
+) -> int | None:
+    """Download the segments from `start_t` until `end_t`, each one naming the time of the next.
+
+    Returns the time of the segment after the last one, if known.
+    """
     video_path, audio_path = downloader.track_paths[track]
     loop = asyncio.get_running_loop()
     current_t: int | None = start_t
@@ -108,10 +111,11 @@ async def follow_segments(
         current_t = next_t
 
         if downloader.stop_event.is_set():
-            return
+            break
         wait_time = delay - (loop.time() - loop_start_time)
         if wait_time > 0:
             await asyncio.sleep(wait_time)
+    return current_t
 
 
 async def download_past_segments(downloader: "StreamDownloader"):

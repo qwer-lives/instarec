@@ -11,7 +11,7 @@ from instarec import StreamDownloader, io, log
 def test_on_preview_fires_once_each_time_it_is_wanted_with_the_matching_audio(monkeypatch, tmp_path):
     previews = []
 
-    async def fetch(session, url, retries, retry_delay, log):
+    async def fetch(session, url, *args):
         return url.rsplit("/", 1)[1].encode(), None
 
     def on_preview(data):

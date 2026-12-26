@@ -216,6 +216,71 @@ def test_a_failed_poll_is_retried_by_the_next_one(tmp_path):
     assert recorded(tmp_path / "out.mkv") == TIMES
 
 
+def manifest_outage(cdn, first, last):
+    def answer(method, name, count):
+        if name == "1.mpd" and first <= count <= last:
+            cdn.published += 1  # the live goes on
+            return 503
+        return None
+
+    return answer
+
+
+@pytest.mark.parametrize(("first", "last"), [(4, 12), (2, 10)])
+def test_live_segments_that_left_the_manifest_during_an_outage(tmp_path, first, last):
+    times = list(range(5000, 30000, 1000))
+    cdn = FakeCDN(times, past=6)
+    cdn.answer = manifest_outage(cdn, first, last)
+    _, summary = record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == recorded(tmp_path / "out.mkv", "a") == times
+    assert summary["tracks"][1]["written"] == summary["tracks"][1]["expected"] == 20
+    assert cdn.heads() == 1
+
+
+def test_the_first_live_segment_needs_no_second_manifest(tmp_path):
+    cdn = FakeCDN(TIMES, past=6)
+    cdn.answer = lambda method, name, count: 503 if name == "1.mpd" and count > 1 else None
+    record(tmp_path, cdn, live_end_timeout=0.1)
+    assert recorded(tmp_path / "out.mkv") == TIMES[:6]
+
+
+@pytest.mark.parametrize("lost", [13000, 14000, 18000])
+def test_a_segment_lost_during_an_outage_is_reported(tmp_path, lost):
+    times = list(range(5000, 30000, 1000))
+    cdn = FakeCDN(times, past=6)
+    outage = manifest_outage(cdn, 4, 12)
+    cdn.answer = lambda method, name, count: 404 if name in (f"v-{lost}", f"a-{lost}") else outage(method, name, count)
+    _, summary = record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == [t for t in times if t != lost]
+    assert summary["tracks"][1]["missing_times"] == [[lost, lost + 1000]]
+
+
+def test_a_pause_of_the_live_is_not_searched(tmp_path):
+    times = [*range(5000, 13000, 1000), *range(60000, 68000, 1000)]
+    cdn = FakeCDN(times, past=6)
+    _, summary = record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == times
+    assert summary["tracks"][1]["missing_ranges"] == []
+    assert cdn.heads() == 1
+
+
+@pytest.mark.parametrize("missing", ["v-13000", "a-13000"])
+def test_a_listed_segment_that_is_not_there_yet(tmp_path, missing):
+    cdn = FakeCDN(TIMES, past=6)
+    cdn.answer = lambda method, name, count: 404 if name == missing and count < 3 else None
+    record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == recorded(tmp_path / "out.mkv", "a") == TIMES
+
+
+def test_only_live_segments_are_retried_on_404(tmp_path):
+    cdn = FakeCDN(TIMES, past=6)
+    cdn.answer = lambda method, name, count: 404 if name in ("v-7000", "v-13000") else None
+    _, summary = record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == [t for t in TIMES if t not in (7000, 13000)]
+    assert [track["missing_ranges"] for track in summary["tracks"]] == [[[2, 2]], [[3, 3]]]
+    assert [cdn.requests.count(("GET", name)) for name in ("v-7000", "v-13000")] == [1, 3]
+
+
 def test_the_cdn_sees_a_browser(tmp_path):
     cdn = FakeCDN(TIMES, past=6)
     record(tmp_path, cdn)

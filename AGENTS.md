@@ -93,8 +93,9 @@ instarec/
     client.py       InstagramClient ABC: user_id_of() / fetch_user_id() via lookup.resolve_user, get_mpd()
     lookup.py       resolve_user() -> UserInfo: profile HTML scraping + web_profile_info fallback via curl_cffi
     cookies.py      CookieClient: Netscape cookie file (MozillaCookieJar), web API via curl_cffi
-    credentials.py  CONFIG_DIR; CredentialsClient: InstagramClient over an InstagramSession, credentials.json &
-                    session.json in the platformdirs config dir
+    credentials.py  CONFIG_DIR; load_session(): the InstagramSession of a credentials file, with one
+                    session_<username>.json per account in the platformdirs config dir (session_path() takes over the
+                    session.json that all accounts shared up to 2.3.0); CredentialsClient: InstagramClient over it
     session.py      Credentials, load_credentials(), InstagramSession: aiograpi login/2FA, session file that keeps
                     the device identity (clear_auth), request() / private_request() with one re-login on
                     LoginRequired
@@ -110,6 +111,7 @@ tests/
   fake_cdn.py       FakeCDN (a local DASH server whose answers can be overridden), a stub ffmpeg that joins its inputs
   test_recording.py  StreamDownloader against FakeCDN: past + live, gaps, failing requests, stopping, the merge
   test_lookup.py    Identifier normalization and profile HTML parsing
+  test_credentials.py  One session file per account, taking over the shared one
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
   test_watcher.py   Broadcast parsing, live push handling, the first-connection live check, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
@@ -160,8 +162,8 @@ otherwise raise `UserNotLiveError`.
   `csrftoken` cookie, and queries the web live/story endpoints via `curl_cffi`.
 - **`CredentialsClient` (default)**: reads `username`, `password`, and optional `totp_seed` (`totp` / `2fa_seed`) from
   `--credentials` or `<user_config_dir>/instarec/credentials.json` and builds an `InstagramSession` cached in
-  `<user_config_dir>/instarec/session.json` (preserving device UUIDs across re-logins). The session logs in with
-  aiograpi, retries once with a full re-login on `LoginRequired`, and exposes its cookies via `get_cookies()` so
+  `<user_config_dir>/instarec/session_<username>.json` (preserving device UUIDs across re-logins). The session logs in
+  with aiograpi, retries once with a full re-login on `LoginRequired`, and exposes its cookies via `get_cookies()` so
   `InstagramClient.fetch_user_id` can use them with `curl_cffi`.
 
 ### 3. Watch (`instarec watch`: `cli.watch_main` → `watch.watch`)
@@ -204,11 +206,15 @@ the downloads that are still running after `STOP_GRACE_SECONDS`.
    optional `on_preview(preview())` callback once (exceptions logged).
 4. Run concurrently in an `asyncio.TaskGroup`, so an error in one ends the others before the merge:
    - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD (one attempt) and queue
-     any new segment timestamps `>= initial_t`. Always processes remaining segments in the manifest before stopping
-     (pushing `None`) on the `x-fb-video-broadcast-ended` header or after `--live-end-timeout` seconds without new
-     segments. On `stop()` it pushes `None` right away.
+     any new segment timestamps (`initial_t` right away). The manifest lists only the last ~4 s, so one that shares no
+     segment with the earlier ones marks its first new timestamp as `after_gap`. Always processes remaining segments in
+     the manifest before stopping (pushing `None`) on the `x-fb-video-broadcast-ended` header or after
+     `--live-end-timeout` seconds without new segments. On `stop()` it pushes `None` right away.
    - `live.process_live_downloads`: consume the queue, appending media segments (`moof`+`mdat`) to `video_live.tmp` /
-     `audio_live.tmp`.
+     `audio_live.tmp`. A 404 is retried twice (`io.LIVE_NOT_FOUND_RETRIES`), unlike in the past, where it usually means
+     a gap. Before a timestamp `after_gap`, `past.follow_segments` recovers the segments since the last one
+     (they stay on the CDN) and counts those it can't get as missing. Pauses of the live don't cause a search: the
+     manifests around them overlap.
    - `past.download_past_segments` (unless `--no-past`): start at `publishFrameTime` (or forward search from 0), append
      each segment to `*_past.tmp`, and get the next timestamp from the video segment's `sidx` box
      (`utils.next_segment_time`: earliest presentation time + duration; segments are named by presentation time, which

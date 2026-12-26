@@ -5,7 +5,7 @@ from typing import ClassVar
 import pytest
 
 from instarec import ManifestError, RecordOptions, cli, log, watch
-from instarec.instagram import Broadcast, Credentials, NetworkError, UserInfo
+from instarec.instagram import Broadcast, NetworkError, UserInfo, credentials
 
 
 def broadcast(broadcast_id: str, username: str = "alice", title: str | None = "hi") -> Broadcast:
@@ -140,7 +140,7 @@ def test_targets_resolve_once_and_reload(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(("argv", "expected"), [([], True), (["--no-live-check"], False)])
-def test_no_live_check_reaches_the_watcher(monkeypatch, argv, expected):
+def test_no_live_check_reaches_the_watcher(monkeypatch, tmp_path, argv, expected):
     received = []
 
     class FakeWatcher:
@@ -154,7 +154,8 @@ def test_no_live_check_reaches_the_watcher(monkeypatch, argv, expected):
             pass
 
     monkeypatch.setattr(watch, "LiveWatcher", FakeWatcher)
-    monkeypatch.setattr(cli.instagram, "load_credentials", lambda *args: Credentials("user", "password", "seed"))
+    monkeypatch.setattr(credentials, "CONFIG_DIR", tmp_path)
+    (tmp_path / "credentials.json").write_text('{"username": "user", "password": "password"}')
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(cli.watch_main(cli.parse_args(["watch", "--any", *argv])))
     assert received == [expected]

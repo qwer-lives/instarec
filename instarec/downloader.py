@@ -71,7 +71,7 @@ class StreamDownloader:
 
         self.session: aiohttp.ClientSession | None = None
         self.stream_info: dict[str, Any] = {}
-        self.live_download_queue: asyncio.Queue[int | None] = asyncio.Queue()
+        self.live_download_queue: asyncio.Queue[tuple[int, bool] | None] = asyncio.Queue()
         self.stop_event = asyncio.Event()
         self.segment_results: dict[str, list[tuple[int, bool]]] = {"past": [], "live": []}
         self.bytes_written: dict[str, int] = {"past": 0, "live": 0}
@@ -171,7 +171,7 @@ class StreamDownloader:
             self.mpd_url,
             self.options.download_retries,
             self.options.download_retry_delay,
-            retry_not_found=True,  # a live that just started may not have it yet
+            not_found_retries=self.options.download_retries,  # a live that just started may not have it yet
         )
         if root is None:
             raise ManifestError("Could not fetch or parse initial manifest.")

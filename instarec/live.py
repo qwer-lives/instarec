@@ -12,7 +12,9 @@ if TYPE_CHECKING:
 async def poll_live_manifest(downloader: "StreamDownloader"):
     log.LIVE_POLL.info("Starting live manifest poller.")
     loop = asyncio.get_running_loop()
-    queued_live_timestamps: set[int] = set()
+    initial_t = downloader.stream_info["initial_t"]
+    queued_live_timestamps = {initial_t}
+    downloader.live_download_queue.put_nowait((initial_t, False))
     last_new_segment_time = loop.time()
 
     try:
@@ -26,11 +28,15 @@ async def poll_live_manifest(downloader: "StreamDownloader"):
             # A single attempt: the next poll is the retry
             root, is_ended = await mpd.fetch_and_parse_mpd(downloader.session, downloader.mpd_url, 1, 0)
 
-            for t in mpd.segment_timestamps(root) if root is not None else []:
-                if t >= downloader.stream_info["initial_t"] and t not in queued_live_timestamps:
+            timestamps = mpd.segment_timestamps(root) if root is not None else []
+            # The manifest lists only a few seconds: without a known segment, others may have come and gone unseen
+            after_gap = queued_live_timestamps.isdisjoint(timestamps)
+            for t in timestamps:
+                if t >= initial_t and t not in queued_live_timestamps:
                     last_new_segment_time = loop.time()
                     queued_live_timestamps.add(t)
-                    downloader.live_download_queue.put_nowait(t)
+                    downloader.live_download_queue.put_nowait((t, after_gap))
+                    after_gap = False
 
             if is_ended:
                 log.LIVE_POLL.info(
@@ -53,9 +59,17 @@ async def process_live_downloads(downloader: "StreamDownloader"):
     log.LIVE_DL.info("Starting live segment downloader.")
 
     progress_bar = ProgressBar("LIVE STREAM", disable=not downloader.options.progress)
+    next_t = downloader.stream_info["initial_t"]
     try:
-        while (timestamp := await downloader.live_download_queue.get()) is not None:
-            await past.follow_segments(downloader, timestamp, timestamp + 1, "live", progress_bar, log.LIVE_DL)
+        while (queued := await downloader.live_download_queue.get()) is not None:
+            timestamp, after_gap = queued
+            if after_gap and next_t < timestamp:
+                log.LIVE_DL.warning(f"The manifest skipped t={next_t} to t={timestamp}. Recovering what is in between.")
+                await past.follow_segments(downloader, next_t, timestamp, "live", progress_bar, log.LIVE_DL)
+            following_t = await past.follow_segments(
+                downloader, timestamp, timestamp + 1, "live", progress_bar, log.LIVE_DL
+            )
+            next_t = following_t or timestamp + 1
         log.LIVE_DL.info("Stop signal received, ending live downloads.")
     finally:
         progress_bar.close()

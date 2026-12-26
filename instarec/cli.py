@@ -15,7 +15,7 @@ from tqdm import tqdm
 
 from . import instagram, log, watch
 from .downloader import StreamDownloader
-from .instagram.credentials import CONFIG_DIR
+from .instagram.credentials import CONFIG_DIR, load_session
 from .interactive import interactive_stream_selection
 from .options import RecordOptions
 from .proxy import split_download_proxy
@@ -382,13 +382,12 @@ async def main(args: argparse.Namespace) -> int:
 
 
 async def watch_main(args: argparse.Namespace) -> int:
-    credentials_path = Path(args.credentials) if args.credentials else CONFIG_DIR / "credentials.json"
     try:
-        credentials = await asyncio.to_thread(instagram.load_credentials, credentials_path)
+        session = await asyncio.to_thread(load_session, args.credentials, args.proxy)
     except (FileNotFoundError, instagram.AuthError) as e:
         log.MAIN.error(str(e))
         return 1
-    if not credentials.totp_seed:
+    if not session.credentials.totp_seed:
         log.MAIN.warning("credentials.json has no totp_seed: logging in fails if Instagram asks for 2FA.")
 
     targets = None
@@ -399,7 +398,6 @@ async def watch_main(args: argparse.Namespace) -> int:
             log.MAIN.error("None of the targets could be resolved.")
             return 1
 
-    session = instagram.InstagramSession(credentials, CONFIG_DIR / "session.json", args.proxy)
     recordings = watch.Recordings(record_options(args), args.output, args.max_concurrent, args.log_dir)
     stop_event = asyncio.Event()
     with stop_on_interrupt(

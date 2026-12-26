@@ -1,10 +1,12 @@
 import asyncio
+import re
 from pathlib import Path
 from typing import Any
 
 from aiograpi.exceptions import ClientNotFoundError, UserNotFound
 from platformdirs import user_config_path
 
+from .. import log
 from .client import InstagramClient
 from .exceptions import InstagramError, UserNotFoundError
 from .session import InstagramSession, load_credentials
@@ -12,17 +14,33 @@ from .session import InstagramSession, load_credentials
 CONFIG_DIR = user_config_path("instarec", "instarec")
 
 
+def session_path(username: str, credentials_path: Path) -> Path:
+    name = re.sub(r"[^\w.@+-]", "_", username.lower())
+    path = CONFIG_DIR / f"session_{name}.json"
+    # Up to 2.3.0 all accounts shared session.json
+    shared_path, default_path = CONFIG_DIR / "session.json", CONFIG_DIR / "credentials.json"
+    is_owner = credentials_path == default_path or not default_path.exists()
+    if is_owner and shared_path.exists() and not path.exists():
+        log.API.info(f"Using the session in {shared_path} for {username}. It is now {path.name}.")
+        shared_path.rename(path)
+    return path
+
+
+def load_session(credentials_path: str | Path | None, proxy: str | None) -> InstagramSession:
+    path = Path(credentials_path) if credentials_path else CONFIG_DIR / "credentials.json"
+    credentials = load_credentials(path)
+    return InstagramSession(credentials, session_path(credentials.username, path), proxy)
+
+
 class CredentialsClient(InstagramClient):
     def __init__(self, proxy: str | None = None, credentials_path: str | Path | None = None):
         super().__init__(proxy)
-        self.credentials_path = Path(credentials_path) if credentials_path else (CONFIG_DIR / "credentials.json")
-        self.session_path = CONFIG_DIR / "session.json"
+        self.credentials_path = credentials_path
         self.session: InstagramSession | None = None
 
     async def __aenter__(self):
         if self.session is None:
-            credentials = await asyncio.to_thread(load_credentials, self.credentials_path)
-            self.session = InstagramSession(credentials, self.session_path, self.proxy)
+            self.session = await asyncio.to_thread(load_session, self.credentials_path, self.proxy)
             await self.session.get_client()
         return self
 

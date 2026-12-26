@@ -25,10 +25,10 @@ def format_rep_info(rep: ET.Element, media_name: str) -> str:
 
 
 async def fetch_and_parse_mpd(
-    session: aiohttp.ClientSession, mpd_url: str, retries: int, retry_delay: float, retry_not_found: bool = False
+    session: aiohttp.ClientSession, mpd_url: str, retries: int, retry_delay: float, not_found_retries: int = 0
 ) -> tuple[ET.Element | None, bool]:
     xml_content, headers = await io.fetch_url_content(
-        session, mpd_url, retries, retry_delay, log.MPD, retry_not_found=retry_not_found
+        session, mpd_url, retries, retry_delay, log.MPD, not_found_retries
     )
     is_ended = bool(headers and "x-fb-video-broadcast-ended" in headers)
     if not xml_content:

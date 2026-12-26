@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from .downloader import StreamDownloader
 
 TIMEOUT = aiohttp.ClientTimeout(total=60, sock_connect=10, sock_read=10)
+LIVE_NOT_FOUND_RETRIES = 2  # the manifest can list a segment shortly before it is there
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36"
 )
@@ -32,7 +33,7 @@ async def fetch_url_content(
     retries: int,
     retry_delay: float,
     log: logging.LoggerAdapter,
-    retry_not_found: bool = False,
+    not_found_retries: int = 0,
 ) -> tuple[bytes | None, CIMultiDictProxy | None]:
     delay = retry_delay
     for attempt in range(retries):
@@ -41,7 +42,7 @@ async def fetch_url_content(
                 if response.status == 200 and (content := await response.read()):
                     return content, response.headers
 
-                if response.status == 404 and not retry_not_found:
+                if response.status == 404 and attempt >= not_found_retries:
                     log.warning(f"Not found: {url} (404). Will not retry.")
                     return None, response.headers
 
@@ -102,10 +103,19 @@ async def download_and_append_segment(
     audio_path: Path,
     log: logging.LoggerAdapter,
 ) -> bytes | None:
-    retries, retry_delay = downloader.options.download_retries, downloader.options.download_retry_delay
+    not_found_retries = LIVE_NOT_FOUND_RETRIES if track == "live" else 0
     (video_content, _), (audio_content, _) = await asyncio.gather(
-        fetch_url_content(downloader.session, segment_url(downloader, "video", timestamp), retries, retry_delay, log),
-        fetch_url_content(downloader.session, segment_url(downloader, "audio", timestamp), retries, retry_delay, log),
+        *(
+            fetch_url_content(
+                downloader.session,
+                segment_url(downloader, kind, timestamp),
+                downloader.options.download_retries,
+                downloader.options.download_retry_delay,
+                log,
+                not_found_retries,
+            )
+            for kind in ("video", "audio")
+        )
     )
     if video_content and audio_content:
         log.debug(f"Downloaded segment pair for t={timestamp}")
