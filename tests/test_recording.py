@@ -237,6 +237,21 @@ def test_live_segments_that_left_the_manifest_during_an_outage(tmp_path, first, 
     assert cdn.heads() == 1
 
 
+def test_an_ended_live_lists_segments_recovered_before(tmp_path):
+    times = list(range(5000, 22000, 1000))
+    cdn = FakeCDN(times, past=6)
+    outage = manifest_outage(cdn, 3, 9)
+
+    def answer(method, name, count):
+        if name == "1.mpd" and cdn.published == len(times):
+            cdn.window = 10
+        return outage(method, name, count)
+
+    cdn.answer = answer
+    record(tmp_path, cdn)
+    assert recorded(tmp_path / "out.mkv") == recorded(tmp_path / "out.mkv", "a") == times
+
+
 def test_the_first_live_segment_needs_no_second_manifest(tmp_path):
     cdn = FakeCDN(TIMES, past=6)
     cdn.answer = lambda method, name, count: 503 if name == "1.mpd" and count > 1 else None

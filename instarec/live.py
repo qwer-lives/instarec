@@ -12,9 +12,8 @@ if TYPE_CHECKING:
 async def poll_live_manifest(downloader: "StreamDownloader"):
     log.LIVE_POLL.info("Starting live manifest poller.")
     loop = asyncio.get_running_loop()
-    initial_t = downloader.stream_info["initial_t"]
-    queued_live_timestamps = {initial_t}
-    downloader.live_download_queue.put_nowait((initial_t, False))
+    last_queued_t = downloader.stream_info["initial_t"]
+    downloader.live_download_queue.put_nowait((last_queued_t, False))
     last_new_segment_time = loop.time()
 
     try:
@@ -30,11 +29,12 @@ async def poll_live_manifest(downloader: "StreamDownloader"):
 
             timestamps = mpd.segment_timestamps(root) if root is not None else []
             # The manifest lists only a few seconds: without a known segment, others may have come and gone unseen
-            after_gap = queued_live_timestamps.isdisjoint(timestamps)
+            after_gap = last_queued_t not in timestamps
             for t in timestamps:
-                if t >= initial_t and t not in queued_live_timestamps:
+                # An ended live lists more segments, also ones that were already recovered after a gap
+                if t > last_queued_t:
                     last_new_segment_time = loop.time()
-                    queued_live_timestamps.add(t)
+                    last_queued_t = t
                     downloader.live_download_queue.put_nowait((t, after_gap))
                     after_gap = False
 

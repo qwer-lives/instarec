@@ -206,8 +206,9 @@ the downloads that are still running after `STOP_GRACE_SECONDS`.
    optional `on_preview(preview())` callback once (exceptions logged).
 4. Run concurrently in an `asyncio.TaskGroup`, so an error in one ends the others before the merge:
    - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD (one attempt) and queue
-     any new segment timestamps (`initial_t` right away). The manifest lists only the last ~4 s, so one that shares no
-     segment with the earlier ones marks its first new timestamp as `after_gap`. Always processes remaining segments in
+     the segment timestamps after the last queued one (`initial_t` right away). The manifest lists only the last ~4 s, so
+     one without the last queued segment marks its first new timestamp as `after_gap`. Once the live has ended it lists
+     ~10 s, also segments already recovered after a gap: never queue older ones. Always processes remaining segments in
      the manifest before stopping (pushing `None`) on the `x-fb-video-broadcast-ended` header or after
      `--live-end-timeout` seconds without new segments. On `stop()` it pushes `None` right away.
    - `live.process_live_downloads`: consume the queue, appending media segments (`moof`+`mdat`) to `video_live.tmp` /
