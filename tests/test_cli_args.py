@@ -1,7 +1,9 @@
 import logging
+from dataclasses import fields
 
 import pytest
 
+from instarec import RecordOptions
 from instarec.cli import configure_logging, parse_args, record_options
 
 
@@ -53,6 +55,12 @@ def test_watch_args():
         ["watch", "alice", "--cookies", "c.txt"],
         ["watch", "alice", "-o", "{nope}.mkv"],
         ["watch", "alice", "--max-concurrent", "0"],
+        ["alice", "out.mkv", "--max-search-requests", "0"],
+        ["alice", "out.mkv", "--search-chunk-size", "0"],
+        ["alice", "out.mkv", "--download-retries", "0"],
+        ["alice", "out.mkv", "--check-url-retries", "-1"],
+        ["alice", "out.mkv", "--proxy", "https://proxy.example"],
+        ["watch", "alice", "-o", "{username.foo}"],
         ["alice", "out.mkv", "--wait"],
         ["watch", "alice", "-i"],
     ],
@@ -72,3 +80,12 @@ def test_verbose_logging_keeps_httpcore_traces_out():
     finally:
         root.handlers[:] = handlers
         root.setLevel(level)
+
+
+def test_every_option_reaches_the_recording():
+    argv = ["alice", "out.mkv", "--video-quality", "v1", "v2", "--audio-quality", "a1", "--live-end-timeout", "9"]
+    options = record_options(parse_args(argv))
+    assert (options.preferred_video_ids, options.preferred_audio_ids) == (["v1", "v2"], ["a1"])
+    assert options.live_end_timeout == 9
+    names = {field.name for field in fields(RecordOptions)} - {"progress"}
+    assert names <= set(vars(parse_args(["alice", "out.mkv"])))

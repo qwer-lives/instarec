@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -8,6 +9,8 @@ from . import log, utils
 
 if TYPE_CHECKING:
     from .downloader import StreamDownloader
+
+READ_ERROR = b"Error during demuxing: "  # ffmpeg still exits with 0 when it could not read an input to its end
 
 
 def _parse_progress(output: str) -> dict[str, int | float]:
@@ -20,30 +23,45 @@ def _parse_progress(output: str) -> dict[str, int | float]:
     return parsed
 
 
-def _concat_input(*parts: Path) -> str | None:
-    paths = [str(part.resolve()) for part in parts if part.exists() and part.stat().st_size]
-    return "concat:" + "|".join(paths) if paths else None
+def _concat_input(*parts: Path) -> str:
+    return "concat:" + "|".join(part.name for part in parts if part.exists())
+
+
+def _executable(path: str) -> str:
+    # Absolute, because ffmpeg runs in the segments directory
+    return str(Path(shutil.which(path) or path).absolute())
+
+
+def _remove_segments(downloader: "StreamDownloader") -> None:
+    for path in (*downloader.track_paths["past"], *downloader.track_paths["live"]):
+        path.unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        downloader.segments_dir.rmdir()
 
 
 async def finalize_video(downloader: "StreamDownloader"):
     log.MERGE.debug("Starting final merge process...")
 
-    video_input = _concat_input(downloader.video_past_path, downloader.video_live_path)
-    audio_input = _concat_input(downloader.audio_past_path, downloader.audio_live_path)
-    if video_input is None or audio_input is None:
-        log.MERGE.error("No video or audio data was downloaded. Cannot create final file.")
+    if not any(downloader.bytes_written.values()):
+        log.MERGE.warning("No segments were recorded, so there is nothing to merge.")
+        await asyncio.to_thread(_remove_segments, downloader)
         return
 
     try:
+        # Audio segments start ~0.1s before their video, which ffmpeg drops by moving each input to 0
+        video_offset = next((offset for t in ("past", "live") if (offset := downloader.video_offsets.get(t))), 0)
         ffmpeg_command = [
-            downloader.options.ffmpeg_path,
+            _executable(downloader.options.ffmpeg_path),
             "-hide_banner",
+            "-nostdin",
             "-loglevel",
             "error",
+            "-itsoffset",
+            f"{video_offset:.3f}",
             "-i",
-            video_input,
+            _concat_input(downloader.video_past_path, downloader.video_live_path),
             "-i",
-            audio_input,
+            _concat_input(downloader.audio_past_path, downloader.audio_live_path),
             "-c",
             "copy",
             "-progress",
@@ -56,13 +74,20 @@ async def finalize_video(downloader: "StreamDownloader"):
         ffmpeg_command.extend(["-y", str(downloader.output_path.resolve())])
 
         log.MERGE.debug(f"Executing FFmpeg muxing: {' '.join(ffmpeg_command)}")
-        stdout = await utils.run_process(ffmpeg_command)
+        stdout, stderr = await utils.run_process(ffmpeg_command, downloader.segments_dir)
+        if READ_ERROR in stderr:
+            downloader.merge_result = {"exit_code": None}
+            log.MERGE.error(
+                f"FFmpeg could not read all segments, so {downloader.output_path} is incomplete. "
+                f"Keeping {downloader.segments_dir}. FFmpeg stderr:\n{stderr.decode(errors='ignore')}"
+            )
+            return
         downloader.merge_result = {"exit_code": 0, **_parse_progress(stdout.decode(errors="ignore"))}
         log.MERGE.info(f"Successfully merged video to {downloader.output_path}")
 
         if not downloader.options.keep_segments:
             log.MERGE.debug(f"Cleaning up temporary directory: {downloader.segments_dir}")
-            await asyncio.to_thread(shutil.rmtree, downloader.segments_dir)
+            await asyncio.to_thread(_remove_segments, downloader)
         else:
             log.MERGE.debug(f"Keeping temporary directory: {downloader.segments_dir}")
 

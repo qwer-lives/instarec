@@ -6,7 +6,7 @@ from aiograpi.exceptions import ClientNotFoundError, UserNotFound
 from platformdirs import user_config_path
 
 from .client import InstagramClient
-from .exceptions import AuthError, InstagramError, UserNotFoundError
+from .exceptions import InstagramError, UserNotFoundError
 from .session import InstagramSession, load_credentials
 
 CONFIG_DIR = user_config_path("instarec", "instarec")
@@ -37,7 +37,7 @@ class CredentialsClient(InstagramClient):
         except InstagramError:
             raise
         except Exception as e:
-            raise AuthError(f"Instagram API error: {e}") from e
+            raise InstagramError(f"Instagram API error: {e}") from e
 
     async def fetch_live_info(self, user_id: str) -> dict[str, Any]:
         return await self._private_request(

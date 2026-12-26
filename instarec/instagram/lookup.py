@@ -3,25 +3,19 @@ import json
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from curl_cffi.requests import AsyncSession as CffiAsyncSession
 from curl_cffi.requests.errors import RequestsError as CffiRequestsError
 
 from .. import log
-from .exceptions import AuthError, InstagramError, UserNotFoundError
+from .exceptions import AuthError, InstagramError, NetworkError, UserNotFoundError
 
 TIMEOUT_SECONDS = 10
 
 BASE_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/120.0.0.0 Safari/537.36"
-    ),
     "x-ig-app-id": "936619743392459",
     "x-asbd-id": "198387",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
 }
 
 PROFILE_URL = "https://www.instagram.com/{username}/"
@@ -49,8 +43,9 @@ def _user_info(user: dict, username: str) -> UserInfo | None:
 
 def normalize_identifier(identifier: str) -> str:
     clean = identifier.strip()
-    if "instagram.com/" in clean:
-        clean = clean.rstrip("/").split("instagram.com/")[-1].split("/")[0]
+    if "instagram.com/" in clean.lower():
+        path = urlsplit(clean if "://" in clean else f"//{clean}").path
+        clean = next((part for part in path.split("/") if part and part != "stories"), "")
     return clean.lstrip("@").strip()
 
 
@@ -62,7 +57,7 @@ async def fetch_url(
             resp = await session.get(url, headers=headers, cookies=cookies, proxy=proxy, timeout=TIMEOUT_SECONDS)
             return resp.status_code, resp.text, str(resp.url)
     except (TimeoutError, CffiRequestsError) as e:
-        raise AuthError(f"Network error querying Instagram ({type(e).__name__}): {e}") from e
+        raise NetworkError(f"Network error querying Instagram ({type(e).__name__}): {e}") from e
 
 
 def _find_relay_user(value: Any) -> dict | None:
@@ -141,10 +136,12 @@ async def resolve_user(
     status_code = None
     html_text = ""
     final_url = ""
+    network_error: NetworkError | None = None
     try:
         status_code, html_text, final_url = await fetch_url(profile_url, headers, cookies, proxy)
-    except Exception as e:
+    except NetworkError as e:
         log.API.debug(f"Profile HTML network request failed for '{username}': {e}")
+        network_error = e
 
     if status_code == 404:
         raise UserNotFoundError(f"User '{username}' does not exist.")
@@ -164,5 +161,9 @@ async def resolve_user(
 
     if "/login" in final_url:
         raise AuthError("Instagram redirected to the login page. Authentication is required or cookies are expired.")
+    if network_error:
+        raise network_error
+    if status_code != 200:
+        raise InstagramError(f"Unexpected answer (Status {status_code}) for {profile_url}")
 
     raise UserNotFoundError(f"User '{username}' does not exist.")

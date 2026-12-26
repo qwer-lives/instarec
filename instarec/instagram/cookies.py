@@ -26,7 +26,11 @@ class CookieClient(InstagramClient):
         try:
             jar.load(ignore_discard=True, ignore_expires=True)
             log.API.debug("Cookie session built successfully.")
-            return {cookie.name: cookie.value for cookie in jar}
+            return {
+                cookie.name: cookie.value
+                for cookie in jar
+                if f".{cookie.domain.lstrip('.')}".endswith(".instagram.com")
+            }
         except Exception as e:
             raise AuthError(f"Could not parse cookie file: {e}") from e
 

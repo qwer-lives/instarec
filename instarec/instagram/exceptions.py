@@ -10,5 +10,9 @@ class UserNotFoundError(InstagramError):
     """Raised when the username or user ID cannot be resolved."""
 
 
+class NetworkError(InstagramError):
+    """Raised when Instagram can't be reached."""
+
+
 class AuthError(InstagramError):
     """Raised when authentication fails (invalid cookies, bad password, etc.)."""

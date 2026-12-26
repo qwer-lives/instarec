@@ -36,7 +36,7 @@ class FakeSession:
         return self.responses.pop(0)
 
     async def request(self, call):
-        self.requests.append("reels_tray")
+        self.requests.append("request")
         return self.responses.pop(0)
 
     async def save(self):
@@ -68,10 +68,12 @@ class FakeClient:
     fbns = None
 
     async def fbns_connect(self):
-        self.fbns = SimpleNamespace(connected=True, transport=SimpleNamespace(timeout=None, sock=None))
+        self.connect_timeout = self.fbns.transport.timeout
+        self.fbns.connected = True
 
     def fbns_on(self, event, handler):
-        pass
+        self.fbns = SimpleNamespace(connected=False, transport=SimpleNamespace(timeout=None, sock=None))
+        self.on_push = handler
 
     async def fbns_disconnect(self):
         self.fbns = None
@@ -90,7 +92,7 @@ def test_lives_in_progress_are_checked_on_the_first_connection_only():
         return session, received
 
     session, received = asyncio.run(scenario())
-    assert session.requests == ["reels_tray"]
+    assert session.requests == ["request"]
     assert [b.broadcast_id for b in received] == ["123"]
 
 
@@ -144,16 +146,16 @@ def test_missing_mpd_is_retried_once(monkeypatch):
         (ConnectionError("reset"), 1, None),
         (ConnectionError("reset"), 2, "token"),
         (ConnectionError("reset"), 3, None),
-        (ConnectionError("reset"), 4, "login"),
+        (ConnectionError("reset"), 4, "check"),
         (ConnectionError("reset"), 6, "token"),
-        (ConnectionError("reset"), 8, "login"),
+        (ConnectionError("reset"), 8, "check"),
         (ConnectionError("connect failed: 5"), 1, "token"),
         (LoginRequired("expired"), 1, "login"),
         (RuntimeError("private_request failed: login_required"), 1, "login"),
     ],
 )
 def test_recovery_ladder(error, failures, expected):
-    session = FakeSession()
+    session = FakeSession({})
     live_watcher, _ = make_watcher(session)
     token_resets = []
 
@@ -165,6 +167,71 @@ def test_recovery_ladder(error, failures, expected):
     assert recovered == (expected is not None)
     assert bool(token_resets) == (expected == "token")
     assert bool(session.invalidated) == (expected == "login")
+    assert bool(session.requests) == (expected == "check")
+
+
+def test_pushes_during_the_registration_are_handled():
+    class PushingClient(FakeClient):
+        async def fbns_connect(self):
+            await super().fbns_connect()
+            self.on_push(LIVE_PUSH)
+
+    async def scenario():
+        live_watcher, received = make_watcher(FakeSession(INFO), check_live_on_start=False)
+        await live_watcher._connect(PushingClient())
+        await asyncio.gather(*live_watcher._tasks)
+        await live_watcher.stop()
+        return received
+
+    assert [b.broadcast_id for b in asyncio.run(scenario())] == ["123"]
+
+
+def test_stopping_closes_a_connection_being_made():
+    class HangingClient(FakeClient):
+        closed = False
+
+        async def fbns_connect(self):
+            await asyncio.sleep(30)
+
+        async def fbns_disconnect(self):
+            self.closed = True
+
+    async def scenario():
+        session = FakeSession()
+        session.client = client = HangingClient()
+        session.get_client = lambda: asyncio.sleep(0, client)
+        live_watcher, _ = make_watcher(session)
+        live_watcher.start()
+        await asyncio.sleep(0.05)
+        await live_watcher.stop()
+        return client
+
+    assert asyncio.run(scenario()).closed
+
+
+def test_a_failing_recovery_does_not_end_the_listener(monkeypatch):
+    monkeypatch.setattr(watcher, "FBNS_ERROR_RETRY_SECONDS", 0)
+
+    async def scenario():
+        session = FakeSession()
+        session.get_client = lambda: asyncio.sleep(0, FakeClient())
+        live_watcher, _ = make_watcher(session)
+        failures = []
+
+        async def connect(client):
+            raise ConnectionError("reset")
+
+        async def recover(error, count):
+            failures.append(count)
+            raise OSError("disk full")
+
+        live_watcher._connect, live_watcher._recover = connect, recover
+        live_watcher.start()
+        await asyncio.sleep(0.05)
+        await live_watcher.stop()
+        return failures
+
+    assert asyncio.run(scenario())[:3] == [1, 2, 3]
 
 
 def test_failing_state_callback_is_contained():
@@ -175,3 +242,59 @@ def test_failing_state_callback_is_contained():
     live_watcher._on_state = on_state
     live_watcher._set_state(watcher.WatcherState.LISTENING)
     assert live_watcher.state is watcher.WatcherState.LISTENING
+
+
+def test_connecting_times_out_sooner_than_listening():
+    async def scenario():
+        live_watcher, _ = make_watcher(FakeSession(), check_live_on_start=False)
+        client = FakeClient()
+        await live_watcher._connect(client)
+        timeouts = client.connect_timeout, client.fbns.transport.timeout
+        await live_watcher.stop()
+        return timeouts
+
+    assert asyncio.run(scenario()) == (10, 75)
+
+
+def test_reconnecting_waits_at_most_five_minutes(monkeypatch):
+    delays = []
+    sleep = asyncio.sleep
+
+    async def fake_sleep(delay):
+        delays.append(delay)
+        await sleep(0)
+
+    async def scenario():
+        session = FakeSession({})
+        session.get_client = lambda: sleep(0, FakeClient())
+        live_watcher, _ = make_watcher(session)
+
+        async def connect(client):
+            if len(delays) == 8:
+                await sleep(30)
+            raise ConnectionError("reset")
+
+        live_watcher._connect = connect
+        live_watcher.start()
+        await sleep(0.05)
+        await live_watcher.stop()
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    asyncio.run(scenario())
+    assert delays == [10, 20, 40, 80, 160, 300, 300, 300]
+
+
+@pytest.mark.parametrize("connected", [True, False])
+def test_a_closed_connection_is_an_error(connected):
+    class Client:
+        fbns = SimpleNamespace(connected=connected)
+
+        async def fbns_read_once(self):
+            return None
+
+    read = watcher.LiveWatcher._read_once(Client())
+    if connected:
+        asyncio.run(read)
+    else:
+        with pytest.raises(ConnectionError):
+            asyncio.run(read)

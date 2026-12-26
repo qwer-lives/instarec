@@ -2,11 +2,14 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import shutil
 import signal
 import sys
 from collections.abc import Callable
+from dataclasses import fields
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 from tqdm import tqdm
 
@@ -15,7 +18,8 @@ from .downloader import StreamDownloader
 from .instagram.credentials import CONFIG_DIR
 from .interactive import interactive_stream_selection
 from .options import RecordOptions
-from .utils import segments_line
+from .proxy import split_download_proxy
+from .utils import log_segments, with_container
 
 COMMANDS = ("record", "watch")
 TOP_LEVEL_FLAGS = ("-h", "--help", "--version")
@@ -38,6 +42,13 @@ class TaskNameFilter(logging.Filter):
         if not hasattr(record, "task_name"):
             record.task_name = "SYSTEM"
         return True
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"{value} is not at least 1")
+    return number
 
 
 def _common_options() -> argparse.ArgumentParser:
@@ -71,11 +82,15 @@ def _recording_options() -> argparse.ArgumentParser:
     sel_group = parser.add_argument_group("Stream Selection")
     sel_group.add_argument(
         "--video-quality",
+        dest="preferred_video_ids",
+        metavar="ID",
         nargs="+",
         help="One or more representation IDs to try for video, in order of preference. Overridden by --interactive.",
     )
     sel_group.add_argument(
         "--audio-quality",
+        dest="preferred_audio_ids",
+        metavar="ID",
         nargs="+",
         help="One or more representation IDs to try for audio, in order of preference. Overridden by --interactive.",
     )
@@ -89,13 +104,13 @@ def _recording_options() -> argparse.ArgumentParser:
     )
     net_group.add_argument(
         "--max-search-requests",
-        type=int,
+        type=positive_int,
         default=defaults.max_search_requests,
         help="Maximum number of concurrent requests when searching for past segments.",
     )
     net_group.add_argument(
         "--download-retries",
-        type=int,
+        type=positive_int,
         default=defaults.download_retries,
         help="Number of retries for a failed segment download.",
     )
@@ -107,7 +122,7 @@ def _recording_options() -> argparse.ArgumentParser:
     )
     net_group.add_argument(
         "--check-url-retries",
-        type=int,
+        type=positive_int,
         default=defaults.check_url_retries,
         help="Number of retries for a failed URL check (HEAD request).",
     )
@@ -124,13 +139,13 @@ def _recording_options() -> argparse.ArgumentParser:
     )
     stream_group.add_argument(
         "--end-stream-miss-threshold",
-        type=int,
+        type=positive_int,
         default=defaults.end_stream_miss_threshold,
-        help="Number of consecutive timestamps to search for a segment before assuming the past stream has ended.",
+        help="Longest gap between past segments to search through, in timestamps (ms), before giving up on the rest.",
     )
     stream_group.add_argument(
         "--search-chunk-size",
-        type=int,
+        type=positive_int,
         default=defaults.search_chunk_size,
         help="Number of segments to check for existence in a single batch when searching.",
     )
@@ -228,7 +243,9 @@ def get_argument_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Don't look for targets that are already live when starting; only record lives announced by a push.",
     )
-    watch_group.add_argument("--max-concurrent", type=int, help="Maximum simultaneous recordings; no limit if not set.")
+    watch_group.add_argument(
+        "--max-concurrent", type=positive_int, help="Maximum simultaneous recordings; no limit if not set."
+    )
     watch_group.add_argument("--log-dir", type=Path, help="Also write a log file per recording to this directory.")
     return parser
 
@@ -240,13 +257,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = get_argument_parser()
     args = parser.parse_args(argv)
 
+    if args.proxy:
+        try:
+            split_download_proxy(args.proxy)
+        except ValueError as e:
+            parser.error(str(e))
     if args.command == "watch":
         if args.any and (args.targets or args.targets_file):
             parser.error("--any records every live, so it can't be combined with targets or --targets-file.")
         if not (args.any or args.targets or args.targets_file):
             parser.error("give the targets to watch, --targets-file, or --any.")
-        if args.max_concurrent is not None and args.max_concurrent < 1:
-            parser.error("--max-concurrent must be at least 1.")
         try:
             watch.check_template(args.output)
         except ValueError as e:
@@ -263,7 +283,7 @@ def configure_logging(args: argparse.Namespace):
 
     log_handlers: list[logging.Handler] = [TqdmStreamHandler()]
     if args.log_file:
-        log_handlers.append(logging.FileHandler(args.log_file))
+        log_handlers.append(logging.FileHandler(args.log_file, encoding="utf-8"))
 
     task_filter = TaskNameFilter()
     for handler in log_handlers:
@@ -278,24 +298,8 @@ def configure_logging(args: argparse.Namespace):
 
 
 def record_options(args: argparse.Namespace) -> RecordOptions:
-    return RecordOptions(
-        poll_interval=args.poll_interval,
-        max_search_requests=args.max_search_requests,
-        download_retries=args.download_retries,
-        download_retry_delay=args.download_retry_delay,
-        check_url_retries=args.check_url_retries,
-        proxy=args.proxy,
-        end_stream_miss_threshold=args.end_stream_miss_threshold,
-        search_chunk_size=args.search_chunk_size,
-        live_end_timeout=args.live_end_timeout,
-        no_past=args.no_past,
-        past_segment_delay=args.past_segment_delay,
-        keep_segments=args.keep_segments,
-        ffmpeg_path=args.ffmpeg_path,
-        preferred_video_ids=args.video_quality,
-        preferred_audio_ids=args.audio_quality,
-        progress=args.command == "record",
-    )
+    settings = {field.name: getattr(args, field.name) for field in fields(RecordOptions) if hasattr(args, field.name)}
+    return RecordOptions(**settings, progress=args.command == "record")
 
 
 @contextlib.contextmanager
@@ -314,7 +318,7 @@ def stop_on_interrupt(stop: Callable[[], None], stopping_message: str, abort_mes
             log.MAIN.warning(stopping_message)
             stop()
 
-    signals = [signal.SIGINT, signal.SIGBREAK] if sys.platform == "win32" else [signal.SIGINT]
+    signals = [signal.SIGINT, signal.SIGBREAK] if sys.platform == "win32" else [signal.SIGINT, signal.SIGTERM]
     previous = {sig: signal.signal(sig, lambda *_: loop.call_soon_threadsafe(interrupt)) for sig in signals}
     try:
         yield
@@ -323,7 +327,7 @@ def stop_on_interrupt(stop: Callable[[], None], stopping_message: str, abort_mes
             signal.signal(sig, handler)
 
 
-async def record(args: argparse.Namespace, mpd_url: str) -> None:
+async def record(args: argparse.Namespace, mpd_url: str) -> dict[str, Any]:
     downloader = StreamDownloader(mpd_url, args.output_path, record_options(args))
     with stop_on_interrupt(
         downloader.stop,
@@ -331,7 +335,8 @@ async def record(args: argparse.Namespace, mpd_url: str) -> None:
         "Aborting download.",
     ):
         summary = await downloader.run()
-    log.SUMMARY.info(f"Segments recorded: {segments_line(summary)}.")
+    log_segments(summary)
+    return summary
 
 
 async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
@@ -347,8 +352,12 @@ async def resolve_mpd_url(args: argparse.Namespace) -> str | None:
         log.MAIN.error(f"Not Found error: {identifier} is not currently live.")
     except instagram.UserNotFoundError as e:
         log.MAIN.error(f"Not Found error: {e}")
+    except instagram.NetworkError as e:
+        log.MAIN.error(f"Network error: {e}")
     except (instagram.AuthError, FileNotFoundError) as e:
         log.MAIN.error(f"Authentication error: {e}")
+    except instagram.InstagramError as e:
+        log.MAIN.error(f"Instagram error: {e}")
     except Exception as e:
         log.MAIN.error(f"Unexpected error: {e}")
     return None
@@ -365,12 +374,11 @@ async def main(args: argparse.Namespace) -> int:
         except Exception as e:
             log.MAIN.error(f"Failed to fetch streams for interactive selection: {e}")
             return 1
-        args.video_quality = [selections["video_id"]]
-        if selections["audio_id"]:
-            args.audio_quality = [selections["audio_id"]]
+        args.preferred_video_ids = [selections["video_id"]]
+        args.preferred_audio_ids = [selections["audio_id"]]
 
-    await record(args, mpd_url)
-    return 0
+    summary = await record(args, mpd_url)
+    return 0 if summary["merge"].get("exit_code") == 0 else 1
 
 
 async def watch_main(args: argparse.Namespace) -> int:
@@ -387,7 +395,7 @@ async def watch_main(args: argparse.Namespace) -> int:
     if not args.any:
         targets = watch.Targets(args.targets, args.targets_file, CONFIG_DIR / "user_ids.json", args.proxy)
         await targets.load()
-        if not targets.user_ids and not args.targets_file:
+        if not targets.user_ids and not targets.unresolved and not args.targets_file:
             log.MAIN.error("None of the targets could be resolved.")
             return 1
 
@@ -400,21 +408,26 @@ async def watch_main(args: argparse.Namespace) -> int:
         "Aborting the recordings.",
     ):
         await watch.watch(session, targets, recordings, stop_event, check_live_on_start=not args.no_live_check)
-    return 0
+    return 0 if stop_event.is_set() else 1
 
 
 def main_entry():
     args = parse_args()
     configure_logging(args)
 
-    if args.command == "record" and not Path(args.output_path).suffix:
-        args.output_path += ".mkv"
+    if not shutil.which(args.ffmpeg_path):
+        log.MAIN.error(f"ffmpeg was not found: {args.ffmpeg_path}")
+        sys.exit(1)
+
+    if args.command == "record" and (output_path := with_container(args.output_path)) != args.output_path:
+        args.output_path = output_path
         log.MAIN.info(f"No output file extension provided. Defaulting to: {args.output_path}")
 
     try:
         sys.exit(asyncio.run(main(args) if args.command == "record" else watch_main(args)))
     except (KeyboardInterrupt, asyncio.CancelledError):
         log.MAIN.warning("Interrupted by user.")
+        sys.exit(130)
     except Exception as e:
         log.MAIN.error(f"A critical error occurred: {e}", exc_info=True)
         sys.exit(1)

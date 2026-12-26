@@ -12,7 +12,6 @@ from aiograpi.realtime.mqttot import write_pingreq_packet
 
 from .. import log
 from ._throttle import ConnectionLogThrottler
-from .exceptions import AuthError
 from .session import InstagramSession, is_login_required
 
 BROADCAST_RETRY_DELAY_SECONDS = 30
@@ -20,10 +19,11 @@ LOGIN_INITIAL_BACKOFF_SECONDS = 60
 LOGIN_BACKOFF_MULTIPLIER = 3.0
 LOGIN_MAX_BACKOFF_SECONDS = 3600
 FBNS_ERROR_RETRY_SECONDS = 10
-FBNS_MAX_BACKOFF_SECONDS = 1800
+FBNS_MAX_BACKOFF_SECONDS = 300
 FBNS_AUTH_RESET_THRESHOLD = 2
-FBNS_SESSION_INVALIDATE_THRESHOLD = 4
+FBNS_SESSION_CHECK_THRESHOLD = 4
 FBNS_PING_DELAY_SECONDS = 45
+FBNS_CONNECT_TIMEOUT = 10
 FBNS_SOCKET_TIMEOUT = 75
 FBNS_STABLE_CONNECTION_SECONDS = 180
 FBNS_AUTH_ERRORS = (
@@ -108,6 +108,11 @@ class LiveWatcher:
         await self.stop()
         return False
 
+    async def wait(self) -> None:
+        """Wait until the listener stops, which it only does by itself after an unexpected error."""
+        if self._task is not None:
+            await asyncio.wait([self._task])
+
     def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._run())
@@ -121,8 +126,7 @@ class LiveWatcher:
     async def stop(self) -> None:
         if self._task is not None:
             self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+            await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
         await self._disconnect()
         for task in list(self._tasks):
@@ -156,7 +160,7 @@ class LiveWatcher:
                 self._set_state(WatcherState.LOGGING_IN)
             try:
                 client = await self.session.get_client()
-            except AuthError as e:
+            except Exception as e:
                 await self._disconnect()
                 connected_at = None
                 self._throttler.alert_active = True
@@ -178,7 +182,11 @@ class LiveWatcher:
                 connected_at = None
                 failures += 1
                 await self._disconnect()
-                alert = await self._recover(e, failures)
+                try:
+                    alert = await self._recover(e, failures)
+                except Exception:
+                    log.WATCH.exception("Could not recover the push connection.")
+                    alert = True
                 retry_delay = min(FBNS_MAX_BACKOFF_SECONDS, int(FBNS_ERROR_RETRY_SECONDS * 2 ** min(failures - 1, 8)))
                 self._set_state(WatcherState.BACKING_OFF, str(e))
                 self._throttler.record_disconnect(str(e), retry_delay, alert)
@@ -188,13 +196,15 @@ class LiveWatcher:
         self._set_state(WatcherState.CONNECTING)
         self._throttler.record_attempt()
         await self._disconnect()
+        self._client = client
+        client.fbns = None
+        client.fbns_on("push", self._on_push)  # pushes can arrive while fbns_connect() still registers
+        client.fbns.transport.timeout = FBNS_CONNECT_TIMEOUT
         await client.fbns_connect()
         client.fbns.transport.timeout = FBNS_SOCKET_TIMEOUT
         if client.fbns.transport.sock:
             client.fbns.transport.sock.settimeout(FBNS_SOCKET_TIMEOUT)
-        self._client = client
         await self.session.save()
-        client.fbns_on("push", self._on_push)
         self._throttler.record_success()
         self._ping_task = asyncio.create_task(self._ping(client))
         self._set_state(WatcherState.LISTENING)
@@ -205,12 +215,9 @@ class LiveWatcher:
 
     @staticmethod
     async def _read_once(client: Client) -> None:
-        started = time.monotonic()
-        packet = await client.fbns_read_once()
+        await client.fbns_read_once()
         if not client.fbns or not client.fbns.connected:
             raise ConnectionError("FBNS connection closed")
-        if packet is None and time.monotonic() - started >= FBNS_SOCKET_TIMEOUT - 5:
-            raise TimeoutError("FBNS read timed out without response")
 
     async def _ping(self, client: Client) -> None:
         while True:
@@ -240,12 +247,13 @@ class LiveWatcher:
         if is_login_required(error):
             log.WATCH.warning(f"Session expired ({error}). Logging in again.")
             await self.session.invalidate()
-        elif failures % FBNS_SESSION_INVALIDATE_THRESHOLD == 0:
-            log.WATCH.warning(f"{failures} consecutive push connection failures ({error}). Logging in again.")
-            await self.session.invalidate()
+        elif failures % FBNS_SESSION_CHECK_THRESHOLD == 0:
+            log.WATCH.warning(f"{failures} consecutive push connection failures ({error}). Checking the login.")
+            with contextlib.suppress(Exception):  # request() logs in again if Instagram asks for it
+                await self.session.request(lambda client: client.account_info())
         elif (
             any(marker in str(error).lower() for marker in FBNS_AUTH_ERRORS)
-            or failures % FBNS_SESSION_INVALIDATE_THRESHOLD == FBNS_AUTH_RESET_THRESHOLD
+            or failures % FBNS_SESSION_CHECK_THRESHOLD == FBNS_AUTH_RESET_THRESHOLD
         ):
             log.WATCH.warning(f"Push registration error ({error}). Resetting the push token and registering again.")
             await self._clear_push_auth()

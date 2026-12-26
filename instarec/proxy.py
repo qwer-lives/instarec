@@ -1,7 +1,19 @@
-from urllib.parse import unquote, urlsplit
+import asyncio
+from urllib.parse import SplitResult, unquote, urlsplit
 
-from aiohttp_socks import ProxyConnector, ProxyType
+import aiohttp
+from aiohttp_socks import ProxyConnectionError, ProxyConnector, ProxyError, ProxyTimeoutError, ProxyType
 
+# aiohttp_socks' errors derive from Exception, not from aiohttp.ClientError or TimeoutError; a SOCKS proxy that closes
+# the connection during the handshake raises IncompleteReadError
+NETWORK_ERRORS = (
+    TimeoutError,
+    aiohttp.ClientError,
+    asyncio.IncompleteReadError,
+    ProxyError,
+    ProxyConnectionError,
+    ProxyTimeoutError,
+)
 DEFAULT_PORTS = {"http": 80, "https": 443, "socks4": 1080, "socks4a": 1080, "socks5": 1080, "socks5h": 1080}
 CONNECTOR_SCHEMES = {
     "http": (ProxyType.HTTP, None),
@@ -39,10 +51,15 @@ def redact_proxy_url(url: str | None) -> str | None:
     return f"{scheme}{sep}***@{host}" if at else url
 
 
-def proxy_connector(url: str) -> ProxyConnector:
+def split_download_proxy(url: str) -> SplitResult:
     parts = urlsplit(normalize_proxy_url(url))
     if parts.scheme not in CONNECTOR_SCHEMES:
         raise ValueError(f"Unsupported proxy scheme for downloads: {parts.scheme}")
+    return parts
+
+
+def proxy_connector(url: str) -> ProxyConnector:
+    parts = split_download_proxy(url)
     proxy_type, rdns = CONNECTOR_SCHEMES[parts.scheme]
     return ProxyConnector(
         proxy_type=proxy_type,

@@ -1,5 +1,6 @@
 import logging
 from contextvars import ContextVar
+from pathlib import Path
 
 FORMAT = "%(asctime)s - %(levelname)s - [%(task_name)s] - %(message)s"
 LOGGER = logging.getLogger("instarec")
@@ -16,6 +17,29 @@ class _TaskLogger(logging.LoggerAdapter):
         recording = RECORDING.get()
         kwargs["extra"] = {**self.extra, "recording": recording}
         return (f"[{recording}] {msg}" if recording else msg), kwargs
+
+
+class _RecordingFilter(logging.Filter):
+    def __init__(self, recording: str):
+        super().__init__()
+        self.recording = recording
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, "recording", None) == self.recording
+
+
+def add_recording_handler(path: str | Path, log_context: str) -> logging.Handler:
+    """Also write the messages of the recording with this `log_context` to a file."""
+    handler = logging.FileHandler(path, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(FORMAT))
+    handler.addFilter(_RecordingFilter(log_context))
+    LOGGER.addHandler(handler)
+    return handler
+
+
+def remove_recording_handler(handler: logging.Handler) -> None:
+    LOGGER.removeHandler(handler)
+    handler.close()
 
 
 MAIN = _TaskLogger("MAIN")

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from aiograpi.exceptions import ClientConnectionError, LoginRequired
@@ -18,9 +19,10 @@ def test_load_credentials_errors(tmp_path):
     with pytest.raises(FileNotFoundError):
         load_credentials(tmp_path / "missing.json")
     path = tmp_path / "credentials.json"
-    path.write_text(json.dumps({"username": "alice"}))
-    with pytest.raises(AuthError):
-        load_credentials(path)
+    for content in (b'{"username": "alice"}', b"[]", b"\xff"):
+        path.write_bytes(content)
+        with pytest.raises(AuthError):
+            load_credentials(path)
 
 
 def test_clear_auth_keeps_device_identity(tmp_path):
@@ -106,4 +108,34 @@ def test_network_error_while_checking_keeps_saved_session(tmp_path, monkeypatch)
     with pytest.raises(AuthError):
         asyncio.run(session.get_client())
     assert json.loads(path.read_text())["authorization_data"] == {"sessionid": "old"}
+    assert session.client is None
+
+
+def test_session_file_is_private_and_survives_a_failed_save(tmp_path, monkeypatch):
+    session, path = saved_session(tmp_path, monkeypatch)
+    client = asyncio.run(session.get_client())
+    asyncio.run(session.save())
+    assert path.stat().st_mode & 0o777 == 0o600
+    saved = path.read_text()
+
+    def fail(temporary):
+        temporary.write_text("{")
+        raise OSError("disk full")
+
+    client.dump_settings = fail
+    asyncio.run(session.save())
+    assert path.read_text() == saved
+
+
+def test_a_login_that_cannot_be_cleared_does_not_hide_the_login_error(tmp_path, monkeypatch, caplog):
+    session, path = saved_session(tmp_path, monkeypatch)
+    saved = path.read_text()
+
+    def replace(self, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", replace)
+    InstagramSession.clear_auth(path)
+    assert path.read_text() == saved
+    assert "Could not clear the login" in caplog.text
     assert session.client is None

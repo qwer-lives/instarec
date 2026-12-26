@@ -25,9 +25,11 @@ def format_rep_info(rep: ET.Element, media_name: str) -> str:
 
 
 async def fetch_and_parse_mpd(
-    session: aiohttp.ClientSession, mpd_url: str, retries: int, retry_delay: float
+    session: aiohttp.ClientSession, mpd_url: str, retries: int, retry_delay: float, retry_not_found: bool = False
 ) -> tuple[ET.Element | None, bool]:
-    xml_content, headers = await io.fetch_url_content(session, mpd_url, retries, retry_delay, log.MPD)
+    xml_content, headers = await io.fetch_url_content(
+        session, mpd_url, retries, retry_delay, log.MPD, retry_not_found=retry_not_found
+    )
     is_ended = bool(headers and "x-fb-video-broadcast-ended" in headers)
     if not xml_content:
         return None, is_ended
@@ -38,43 +40,49 @@ async def fetch_and_parse_mpd(
         return None, is_ended
 
 
-VIDEO_ATTRIBUTES = ("id", "width", "height", "frameRate", "bandwidth", "codecs")
-AUDIO_ATTRIBUTES = ("id", "audioSamplingRate", "bandwidth", "codecs")
+def segment_timestamps(root: ET.Element) -> list[int]:
+    timeline = root.find(".//mpd:SegmentTimeline", namespaces=NS)
+    segments = timeline.findall("mpd:S", namespaces=NS) if timeline is not None else []
+    return [int(t) for segment in segments if (t := segment.get("t", "")).isdecimal()]
 
 
-def _representation_attributes(rep: ET.Element, names: tuple[str, ...]) -> dict[str, str]:
-    return {name: value for name in names if (value := rep.get(name)) is not None}
+ATTRIBUTES = {
+    "video": ("id", "width", "height", "frameRate", "bandwidth", "codecs"),
+    "audio": ("id", "audioSamplingRate", "bandwidth", "codecs"),
+}
+
+
+def _track_info(
+    root: ET.Element, media_name: str, preferred_ids: list[str] | None
+) -> tuple[dict[str, Any], ET.Element]:
+    rep = select_representation(root, f"{media_name}/mp4", preferred_ids)
+    template = rep.find("mpd:SegmentTemplate", namespaces=NS)
+    if template is None or not template.get("initialization") or not template.get("media"):
+        raise ValueError(f"The {media_name} representation '{rep.get('id')}' has no segment template.")
+    info = {
+        "init": template.get("initialization"),
+        "media": template.get("media"),
+        "attributes": {name: value for name in ATTRIBUTES[media_name] if (value := rep.get(name)) is not None},
+    }
+    return info, template
 
 
 def parse_initial_stream_info(
     root: ET.Element, preferred_video_ids: list[str] | None, preferred_audio_ids: list[str] | None
 ) -> dict[str, Any]:
-    video_rep = select_representation(root, "video/mp4", preferred_video_ids)
-    audio_rep = select_representation(root, "audio/mp4", preferred_audio_ids)
+    video, video_template = _track_info(root, "video", preferred_video_ids)
+    audio, _ = _track_info(root, "audio", preferred_audio_ids)
 
-    video_template = video_rep.find("mpd:SegmentTemplate", namespaces=NS)
-    audio_template = audio_rep.find("mpd:SegmentTemplate", namespaces=NS)
-
-    publish_frame_time_str = root.get("publishFrameTime")
-    publish_frame_time = int(publish_frame_time_str) if publish_frame_time_str else None
-
-    last_segment = video_template.find(".//mpd:S[last()]", namespaces=NS)
-    if last_segment is None:
+    timestamps = segment_timestamps(video_template)
+    if not timestamps:
         raise ValueError("Could not find any segments in the MPD.")
 
+    publish_frame_time = root.get("publishFrameTime")
     return {
-        "video": {
-            "init": video_template.get("initialization"),
-            "media": video_template.get("media"),
-            "attributes": _representation_attributes(video_rep, VIDEO_ATTRIBUTES),
-        },
-        "audio": {
-            "init": audio_template.get("initialization"),
-            "media": audio_template.get("media"),
-            "attributes": _representation_attributes(audio_rep, AUDIO_ATTRIBUTES),
-        },
-        "publish_frame_time": publish_frame_time,
-        "initial_t": int(last_segment.get("t", 0)),
+        "video": video,
+        "audio": audio,
+        "publish_frame_time": int(publish_frame_time) if publish_frame_time else None,
+        "initial_t": timestamps[-1],
     }
 
 

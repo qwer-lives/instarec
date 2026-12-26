@@ -91,7 +91,9 @@ Requirements:
 -   The account must **follow** every target, with live notifications enabled: on the target's profile, tap the bell and set *Live videos* to *All*, and don't turn off *Live videos* in the account's notification settings. Livestreams that start while `instarec watch` is disconnected (between a drop and the reconnect) are missed.
 -   Run one `instarec watch` per account at a time: two push connections sharing `session.json` disconnect each other.
 
-The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%...}` (when the live started), and `.mkv` is added if the template has no extension.
+The output template takes `{username}`, `{user_id}`, `{full_name}`, `{broadcast_id}`, `{title}` and `{date:%...}` (when the live started), and `.mkv` is added if the template has no video extension. An existing file is never overwritten: the new recording gets a `_2`, `_3`... at the end of its name.
+
+The user IDs of the usernames are saved in `user_ids.json`, next to `credentials.json`. `watch` keeps following the same account when it changes its username, and warns about it. If the old name belongs to someone else now, delete it from that file.
 
 ### Authentication
 
@@ -158,7 +160,7 @@ Options shared by `record` and `watch`:
 | `--check-url-retries`    |       | Number of retries for a failed URL check.                                                     |
 | `--proxy`                |       | Proxy URL (e.g. `http://user:pass@host:port`, `socks5://host:port` or `socks5h://host`; `h` resolves names on the proxy, SOCKS defaults to port 1080). |
 | `--no-past`              |       | Do not download past segments, start with the livestream.                                     |
-| `--end-stream-miss-threshold` |  | Number of consecutive timestamps to search before assuming the past stream has ended.         |
+| `--end-stream-miss-threshold` |  | Longest gap between past segments to search through, in timestamps (ms), before giving up on the rest. |
 | `--search-chunk-size`    |       | Number of segments to check for existence in a single batch when searching.                   |
 | `--live-end-timeout`     |       | Seconds to wait without a new live segment before assuming the stream has ended.              |
 | `--past-segment-delay`   |       | Minimum time in seconds between each past segment download.                                   |
@@ -188,7 +190,7 @@ Options shared by `record` and `watch`:
 
 ### Stopping a Recording
 
-Press `Ctrl+C` (or `Ctrl+Break` on Windows) to stop a recording early: `instarec` stops downloading and merges what it has recorded into the output file. Press it again to abort without merging; the downloaded segments are kept in the `<output>_segments` directory. In `instarec watch`, the first `Ctrl+C` stops watching and stops and merges every running recording.
+Press `Ctrl+C` (or `Ctrl+Break` on Windows, or send `SIGTERM` elsewhere) to stop a recording early: `instarec` stops downloading and merges what it has recorded into the output file. Press it again during the merge to abort it; the downloaded segments are kept in the `<output>_segments` directory. If downloads are still finishing, the second press drops them and starts the merge, and a third one aborts it. In `instarec watch`, the first `Ctrl+C` stops watching and stops and merges every running recording.
 
 ## Using instarec as a Library
 
@@ -213,10 +215,10 @@ asyncio.run(main())
 
 -   **`run()`** records until the livestream ends or `stop()` is called, merges the output file and returns `summary()`. It raises `ManifestError` or `InitSegmentError` (both `RecordingError`) when the recording cannot start.
 -   **`stop()`** ends the recording like `Ctrl+C` does. It can be called from any thread.
--   **`summary()`** returns the recording's stats as a dict at any time: the selected representations, then for the `past` and `live` tracks the bytes written, the expected and written segment counts and the missing ranges (segment indexes), and the merge result once merged.
+-   **`summary()`** returns the recording's stats as a dict at any time: the selected representations, then for the `past` and `live` tracks the bytes written, the expected and written segment counts and the missing ranges (segment indexes) with their start and end times (`missing_times`), and the merge result once merged.
 -   **`preview()`** returns the initialization segment followed by the latest video segment: a small MP4 that can be decoded for a thumbnail, or `None` before the first segment. To be told instead of asking, pass `on_preview=callback` and set `downloader.preview_wanted = True` (from any thread): the next video segment written clears the flag and calls `callback(preview())`, once. Set the flag again for another one. The callback runs in the recording's event loop thread, so keep it quick (hand the bytes off instead of decoding them there); an exception in it is logged, not raised.
 -   **`audio_preview()`** returns the same for audio: the audio initialization segment followed by the latest audio segment (the one downloaded with `preview()`'s video segment, so inside `on_preview` the two match), or `None` before the first segment.
--   **Logging**: messages go to the `instarec` logger. With `log_context` set, each message is prefixed with `[log_context]` and its record carries it as the `recording` attribute.
+-   **Logging**: messages go to the `instarec` logger. With `log_context` set, each message is prefixed with `[log_context]` and its record carries it as the `recording` attribute. `instarec.log.add_recording_handler(path, log_context)` also writes one recording's messages to a file, until `remove_recording_handler(handler)`.
 -   **Progress bars** are only shown with `RecordOptions(progress=True)`.
 
 ### Watching for Lives from Code

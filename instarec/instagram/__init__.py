@@ -30,6 +30,7 @@ __all__ = [
     "load_credentials",
     "AuthError",
     "InstagramError",
+    "NetworkError",
     "UserNotFoundError",
     "UserNotLiveError",
 ]

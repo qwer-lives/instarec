@@ -9,7 +9,7 @@ class RecordOptions:
     download_retry_delay: float = 1.0
     check_url_retries: int = 3
     proxy: str | None = None
-    end_stream_miss_threshold: int = 30000
+    end_stream_miss_threshold: int = 300000
     search_chunk_size: int = 500
     live_end_timeout: float = 180.0
     no_past: bool = False

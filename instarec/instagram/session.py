@@ -1,7 +1,7 @@
 import asyncio
 import contextlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
@@ -47,11 +47,21 @@ def load_credentials(path: Path) -> Credentials:
         creds = json.loads(path.read_text(encoding="utf-8"))
         username = str(creds["username"]).strip()
         password = str(creds["password"])
-    except (json.JSONDecodeError, KeyError) as e:
+    except (ValueError, KeyError, TypeError) as e:
         raise AuthError(f"Invalid credentials file: {e}") from e
 
     raw_totp = creds.get("totp_seed") or creds.get("totp") or creds.get("2fa_seed")
     return Credentials(username, password, "".join(str(raw_totp).split()) if raw_totp else None)
+
+
+@contextlib.contextmanager
+def _replacing(path: Path) -> Iterator[Path]:
+    """A private file to write that then replaces `path`, so a failed write leaves `path` as it was."""
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    temporary.touch(mode=0o600)
+    yield temporary
+    temporary.replace(path)
 
 
 class InstagramSession:
@@ -76,8 +86,12 @@ class InstagramSession:
             settings = None
         if isinstance(settings, dict) and settings.get("uuids"):
             device = {key: settings[key] for key in DEVICE_SETTINGS_KEYS if key in settings}
-            path.write_text(json.dumps(device, indent=4), encoding="utf-8")
-            log.API.debug("Cleared the session login, keeping the device identity.")
+            try:
+                with _replacing(path) as temporary:
+                    temporary.write_text(json.dumps(device, indent=4), encoding="utf-8")
+                log.API.debug("Cleared the session login, keeping the device identity.")
+            except OSError as e:
+                log.API.warning(f"Could not clear the login of session file {path}: {e}")
             return
         with contextlib.suppress(OSError):
             path.unlink()
@@ -133,7 +147,8 @@ class InstagramSession:
     def _save_settings(self, client: Client) -> None:
         try:
             self.session_path.parent.mkdir(parents=True, exist_ok=True)
-            client.dump_settings(self.session_path)
+            with _replacing(self.session_path) as temporary:
+                client.dump_settings(temporary)
         except OSError as e:
             log.API.warning(f"Failed to save session file: {e}")
 

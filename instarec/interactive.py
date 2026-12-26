@@ -1,10 +1,17 @@
+import signal
 import sys
 import xml.etree.ElementTree as ET
 
-import aiohttp
+from . import io, mpd
 
-from . import mpd
-from .proxy import proxy_connector
+
+def _prompt(text: str) -> str:
+    # asyncio's handler only cancels the task, which has to wait for input() to return
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        return input(text)
+    finally:
+        signal.signal(signal.SIGINT, previous)
 
 
 def _select(reps: list[ET.Element], media_type: str) -> str:
@@ -14,7 +21,7 @@ def _select(reps: list[ET.Element], media_type: str) -> str:
         print(f"[{i + 1}] {mpd.format_rep_info(rep, media_type)}")
     while True:
         try:
-            choice = input(f"Select a {media_type} stream (enter number, press Enter for best): ")
+            choice = _prompt(f"Select a {media_type} stream (enter number, press Enter for best): ")
             if not choice:
                 selected_id = sorted_reps[0].get("id")
                 print(f"Defaulting to best {media_type} stream: {selected_id}")
@@ -35,7 +42,7 @@ def _select(reps: list[ET.Element], media_type: str) -> str:
 
 async def interactive_stream_selection(mpd_url: str, proxy: str | None = None) -> dict[str, str | None]:
     print("Fetching stream information for interactive selection...")
-    async with aiohttp.ClientSession(connector=proxy_connector(proxy) if proxy else None) as session:
+    async with io.client_session(proxy) as session:
         root, _ = await mpd.fetch_and_parse_mpd(session, mpd_url, retries=5, retry_delay=1.0)
     if root is None:
         raise RuntimeError("Could not fetch or parse manifest from URL.")
@@ -45,6 +52,8 @@ async def interactive_stream_selection(mpd_url: str, proxy: str | None = None) -
 
     if not video_reps:
         raise RuntimeError("No video streams found in the manifest.")
+    if not audio_reps:
+        raise RuntimeError("No audio streams found in the manifest.")
 
     selected_video_id: str | None = None
     if len(video_reps) == 1:
@@ -54,9 +63,7 @@ async def interactive_stream_selection(mpd_url: str, proxy: str | None = None) -
         selected_video_id = _select(video_reps, "video")
 
     selected_audio_id: str | None = None
-    if not audio_reps:
-        print("\nWarning: No audio streams found in the manifest.")
-    elif len(audio_reps) == 1:
+    if len(audio_reps) == 1:
         selected_audio_id = audio_reps[0].get("id")
         print(f"\n--- Audio Stream ---\nOnly one audio stream found. Automatically selecting: ID='{selected_audio_id}'")
     else:

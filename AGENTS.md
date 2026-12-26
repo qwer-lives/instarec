@@ -26,9 +26,9 @@ via `uv run`.
 - Dependencies: add with `uv add <pkg>` (`--dev` for dev tools) so `uv.lock` stays in sync;
   include the updated `uv.lock` in your changes.
 - CI (`.github/workflows/test.yaml`) runs `uv sync --locked`, `uv run instarec --help`, and
-  `uv run pytest tests/` on Python 3.11–3.13. Publishing to PyPI (`publish.yml`) runs on GitHub releases or manual
-  `workflow_dispatch`: runs tests first, then `uv build` and uploads via trusted publishing. The package version lives in
-  `pyproject.toml`.
+  `uv run pytest tests/` on Python 3.11–3.14, plus `ruff check` and `ruff format --check`. Publishing to PyPI
+  (`publish.yml`) runs on GitHub releases or manual `workflow_dispatch`: runs tests first, then `uv build` and uploads
+  via trusted publishing. The package version lives in `pyproject.toml`.
 
 ## Code style
 
@@ -75,7 +75,8 @@ instarec/
   downloader.py     StreamDownloader: holds options + shared state, orchestrates the download tasks; run/stop/summary/
                     preview/audio_preview
   mpd.py            Fetch/parse the MPD manifest (xml.etree), select video/audio representations
-  past.py           Recover already-broadcast segments (before the first manifest's live edge)
+  past.py           Recover already-broadcast segments (before the first manifest's live edge); follow_segments()
+                    downloads a chain of segments for past and live
   live.py           Poll the manifest for new segments and download them (producer/consumer via asyncio.Queue)
   io.py             HTTP fetch with retries/exponential backoff, download + append segment pairs
   merger.py         Concatenate past+live temp files, mux with ffmpeg, clean up segments dir
@@ -83,7 +84,8 @@ instarec/
   progress_bar.py   tqdm wrapper styled to match log lines (disabled unless `RecordOptions.progress`)
   proxy.py          normalize_proxy_url() (adds http:// and default ports: aiograpi's push transport needs one),
                     redact_proxy_url() for logs, proxy_connector() (aiohttp; socks5h/socks4a resolve on the proxy)
-  utils.py          Async subprocess runner, next_segment_time() (sidx parser), format_bandwidth(), segments_line()
+  utils.py          Async subprocess runner, sidx parser (next_segment_time(), segment_start()), output names
+                    (with_container(), segments_dir()), log_segments()
   log.py            Named LoggerAdapters on the `instarec` logger that tag records with a `task_name` and `recording`;
                     FORMAT (the CLI's log line format)
   instagram/        Resolving a username / profile URL / user ID to an MPD URL, and watching for lives over push
@@ -104,13 +106,19 @@ instarec/
 tests/
   test_cli.py       CLI smoke tests (--help, watch --help, --version) run against the installed `instarec` entry point
   test_cli_args.py  parse_args(): implied `record`, starec's argv, watch options, rejected combinations
+  test_cli_record.py  `record` end to end: exit status, SIGTERM, missing ffmpeg, Ctrl+C at the prompt
+  fake_cdn.py       FakeCDN (a local DASH server whose answers can be overridden), a stub ffmpeg that joins its inputs
+  test_recording.py  StreamDownloader against FakeCDN: past + live, gaps, failing requests, stopping, the merge
   test_lookup.py    Identifier normalization and profile HTML parsing
   test_session.py   Credentials loading, clear_auth, re-login on LoginRequired
   test_watcher.py   Broadcast parsing, live push handling, the first-connection live check, the recovery ladder
   test_utils.py     next_segment_time() over synthetic sidx boxes
   test_proxy.py     Proxy URL normalization (default ports), redaction, aiohttp connector parsing, aiograpi + SOCKS
   test_past.py      Past recovery's start at publishFrameTime (fake network calls)
-  test_io.py        on_preview fires once per preview_wanted with init + segment; a failing callback is contained
+  test_io.py        on_preview fires once per preview_wanted with init + segment; a failing callback is contained;
+                    a failed write leaves no partial segment
+  test_merger.py    A read error of ffmpeg keeps the segments (stub ffmpeg)
+  test_mpd.py       Manifests without a segment template, audio or valid timestamps
   test_progress_bar.py  A disabled ProgressBar creates no tqdm (and so no tqdm monitor thread)
   test_watch.py     Output templates, Recordings (dedup, concurrency cap, graceful stop, per-recording logs), Targets
                     (cache, file reload)
@@ -129,15 +137,15 @@ tests/
    `SYSTEM`; `log.FORMAT`; suppresses noisy `aiograpi` / `httpx` / `*_request` loggers unless `-v`). For `record`,
    default the output extension to `.mkv` if omitted.
 3. `asyncio.run(main(args))` (`record`) or `asyncio.run(watch_main(args))` runs the rest in one event loop and exits with
-   its status (1 on any error before the recording, or an unexpected one during it):
+   its status (1 on any error, a failed merge included; 130 when interrupted):
    - `resolve_mpd_url`: if the input contains both `live-dash` and `.mpd`, use it directly as the MPD URL; otherwise
      `async with instagram.get_client(...) as client`: `client.get_mpd(identifier)`. Instagram errors (including
      `UserNotLiveError`) are logged.
    - With `-i` / `--interactive`, `interactive_stream_selection` fetches the manifest and prompts for representation
      IDs, which override `--video-quality` / `--audio-quality`.
    - `record`: builds `RecordOptions` from the args (`record_options`), creates the `StreamDownloader`, installs
-     `stop_on_interrupt(stop, …)` (the first SIGINT, or SIGBREAK on Windows, calls `stop`; the second cancels the task,
-     aborting the merge), awaits `run()` and logs the recorded segments per track (`utils.segments_line`).
+     `stop_on_interrupt(stop, …)` (the first SIGINT, SIGTERM or, on Windows, SIGBREAK, calls `stop`; the second cancels
+     the task, aborting the merge), awaits `run()` and logs the recorded segments per track (`utils.log_segments`).
 
 ### 2. MPD resolution (`instagram.InstagramClient.get_mpd`)
 
@@ -164,13 +172,14 @@ otherwise raise `UserNotLiveError`.
 2. `watch.Recordings` gets `RecordOptions` with `progress=False`, the `--output` template, `--max-concurrent` (a
    semaphore) and `--log-dir`.
 3. `watch.watch` runs `LiveWatcher(session, recordings.on_live, accept_user=targets.accepts, …)` until the first Ctrl+C
-   sets the stop event, plus `Targets.reload_on_change` (mtime check every 10 s) with a targets file. Once the push
-   connection is first up, `LiveWatcher` also hands over the targets already live (`_check_live_now`: one
-   `feed/reels_tray/` request, `broadcasts` entries, not repeated on reconnects), unless `--no-live-check`.
-   `Recordings.on_live` ignores broadcast IDs it has seen and starts each new broadcast as its own task (not the
-   watcher's, so stopping the watcher doesn't cancel it): set `log.RECORDING` to the username, fill the template
-   (`output_path`, file-name-safe values), wait for a slot, add a per-recording `FileHandler` filtered on the
-   `recording` attribute, `StreamDownloader.run()`, log the segments line.
+   sets the stop event (or the listener ends by itself), plus `Targets.keep_updated` (reloads the targets file when it
+   changes, retries failed lookups). Once the push connection is first up, `LiveWatcher` also hands over the targets
+   already live (`_check_live_now`: one `feed/reels_tray/` request, `broadcasts` entries, not repeated on reconnects),
+   unless `--no-live-check`. `Recordings.on_live` ignores broadcast IDs it has seen and starts each new broadcast as its
+   own task (not the watcher's, so stopping the watcher doesn't cancel it): set `log.RECORDING` to the username, fill
+   the template (`output_path`, file-name-safe values), wait for a slot, claim an unused output name (`_claim_output`),
+   add a per-recording `FileHandler` filtered on the `recording` attribute (`log.add_recording_handler`),
+   `StreamDownloader.run()`, log the segments line. A recording that can't start is retried (`START_RETRY_DELAYS`).
 4. After the watcher stops, `Recordings.stop()` stops every recording gracefully and `wait()` waits for every merge; a
    second Ctrl+C cancels the main task, which cancels the recordings (aborting their merges).
 
@@ -179,11 +188,11 @@ otherwise raise `UserNotLiveError`.
 All download state lives on the `StreamDownloader` instance (`options`, `session`, `stream_info`,
 `live_download_queue`, `stop_event`, `segment_results`, `bytes_written`,
 `video_init` / `latest_video` for `preview()`), and the task modules read/mutate it. HTTP requests during downloading
-use `aiohttp.ClientSession` (with `proxy.proxy_connector()` when `--proxy` is set; never log a proxy URL without
-`redact_proxy_url()`). `stop()` sets `stop_event`
-through `call_soon_threadsafe`, so it works from any thread.
+use `io.client_session()` (with `proxy.proxy_connector()` when `--proxy` is set; never log a proxy URL without
+`redact_proxy_url()`). `stop()` sets `stop_event` through `call_soon_threadsafe`, so it works from any thread, and drops
+the downloads that are still running after `STOP_GRACE_SECONDS`.
 
-1. Create `<output_stem>_segments/` next to the output file.
+1. Create `<output_stem>_segments/` next to the output file, deleting the `.tmp` files of an earlier recording.
 2. `_fetch_initial_mpd`: parse the manifest, pick video/audio representations (preferred IDs in order, else highest
    bandwidth), and record `initial_t` (last segment timestamp = boundary between past and live) and
    `publish_frame_time`. Raises `ManifestError` if the manifest can't be fetched or parsed.
@@ -193,24 +202,27 @@ through `call_soon_threadsafe`, so it works from any thread.
    video init is kept in memory for `preview()`, which appends the latest live (else past) video segment. While
    `preview_wanted` is set, the next video segment written (`io.download_and_append_segment`) clears it and calls the
    optional `on_preview(preview())` callback once (exceptions logged).
-4. Run concurrently with `asyncio.gather`:
-   - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD and queue any new
-     segment timestamps `>= initial_t`. Always processes remaining segments in the manifest before stopping (pushing
-     `None`) on the `x-fb-video-broadcast-ended` header or after `--live-end-timeout` seconds without new segments (once
-     at least one live segment has been seen). On `stop()` it pushes `None` right away.
+4. Run concurrently in an `asyncio.TaskGroup`, so an error in one ends the others before the merge:
+   - `live.poll_live_manifest`: every `--poll-interval` (waiting on `stop_event`), fetch the MPD (one attempt) and queue
+     any new segment timestamps `>= initial_t`. Always processes remaining segments in the manifest before stopping
+     (pushing `None`) on the `x-fb-video-broadcast-ended` header or after `--live-end-timeout` seconds without new
+     segments. On `stop()` it pushes `None` right away.
    - `live.process_live_downloads`: consume the queue, appending media segments (`moof`+`mdat`) to `video_live.tmp` /
      `audio_live.tmp`.
    - `past.download_past_segments` (unless `--no-past`): start at `publishFrameTime` (or forward search from 0), append
      each segment to `*_past.tmp`, and get the next timestamp from the video segment's `sidx` box
      (`utils.next_segment_time`: earliest presentation time + duration; segments are named by presentation time, which
-     `tfdt` doesn't match on renditions with reordered frames). On a missing segment or no `sidx`,
-     `search_forwards_for_next_segment` fires concurrent
+     `tfdt` doesn't match on renditions with reordered frames). On a missing segment or no `sidx`, it
+     tries the last segment's duration, and then `search_forwards_for_next_segment` fires concurrent
      `HEAD` requests (bounded by `--max-search-requests`) in batches of `--search-chunk-size` up to
-     `--end-stream-miss-threshold`. Both loops check `stop_event` between segments / batches.
+     `--end-stream-miss-threshold` or the live edge. Both loops check `stop_event` between segments / batches.
 5. `finally` (also runs on `stop()`, cancellation or errors): `merger.finalize_video` muxes video and audio with
-   `ffmpeg -c copy`, each read as `concat:<*_past.tmp>|<*_live.tmp>` (no intermediate copy), through
-   `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the segments dir
-   unless `--keep-segments`. `run()` then returns `summary()`.
+   `ffmpeg -c copy`, each read as `concat:<*_past.tmp>|<*_live.tmp>` (no intermediate copy) and the
+   video delayed by the audio's lead (`-itsoffset`), through
+   `utils.run_process` (adding `-movflags +faststart` for `.mp4`; cancelling kills ffmpeg), and removes the `.tmp` files
+   unless `--keep-segments` or ffmpeg reported a read error (it still exits with 0 then: `merger.READ_ERROR`). `run()`
+   then returns `summary()`.
 
 Segment URLs are built by substituting `$Time$` in the representation's `SegmentTemplate@media` and joining onto the
-MPD's base URL. A segment pair counts as successful only if both video and audio download.
+MPD's base URL. A segment pair counts as successful only if both video and audio download. When writing one fails,
+`io._append_pair` shortens the file back: ffmpeg loses everything after a partial segment, the live file included.

@@ -27,11 +27,8 @@ class InstagramClient(ABC):
     def get_cookies(self) -> dict[str, str]:
         return dict(self.cookies)
 
-    async def _fetch_url(self, url: str, headers: dict | None = None) -> tuple[int, str, str]:
-        req_headers = self.get_headers()
-        if headers:
-            req_headers.update(headers)
-        return await fetch_url(url, req_headers, self.get_cookies(), self.proxy)
+    async def _fetch_url(self, url: str) -> tuple[int, str, str]:
+        return await fetch_url(url, self.get_headers(), self.get_cookies(), self.proxy)
 
     async def fetch_user_id(self, username: str) -> str:
         user = await resolve_user(username, headers=self.get_headers(), cookies=self.get_cookies(), proxy=self.proxy)
